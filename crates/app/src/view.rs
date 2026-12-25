@@ -80,6 +80,7 @@ pub struct Netsonde {
     /// What the scan button does.
     pub profile: ScanType,
     pub running: Option<Running>,
+    pub updates: crate::updates::Updates,
     /// The devices on show are those of the scan that is running.
     pub live: bool,
     pub message: Option<String>,
@@ -147,14 +148,14 @@ impl Netsonde {
             store, sample: sample.is_some(), net: Network::empty(), scan_id: None, showing: None, scans: Scans::default(), changes: Changes::default(), reports, scripts: Scripts::new(window, cx), left: 0, notice: None, last_type: Profile::Services.into(), view,
             last_device_view: if view == View::Services { view } else { View::List },
             query, search: String::new(), group: None, changed_only: false, shown: vec![], selected: None, port: None, picked: HashSet::new(),
-            profile, running: None, live: false, lines: vec![], output_open: false, map: Map::default(), only: None,
+            profile, running: None, updates: Default::default(), live: false, lines: vec![], output_open: false, map: Map::default(), only: None,
             list_scroll: UniformListScrollHandle::new(), line_scroll: UniformListScrollHandle::new(), _search,
         };
         match sample {
             Some(n) => { this.net = sample::network(n); this.after_load(cx); this.load_scans(cx) }
             None => { this.load_places(); this.reload(cx) }
         }
-        if sample.is_none() { Self::watch_nets(cx) }
+        if sample.is_none() { Self::watch_nets(cx); Self::watch_updates(cx) }
         if view == View::Reports { this.load_reports(cx) }
         if view == View::Scripts { this.load_scripts(cx); this.make_scripts(cx) }
         if view == View::New { this.new_scan(window, cx) }
@@ -510,7 +511,8 @@ impl Netsonde {
             .child(item("nav-scans", "Scans", "radar", self.on_scans() || self.on_new_scan(), (self.scans.total > 0).then_some(self.scans.total)).on_click(cx.listener(|this, _, _, cx| this.show(View::Scans, cx))))
             .child(item("nav-scripts", "Scripts", "terminal", self.on_scripts(), None).on_click(cx.listener(|this, _, _, cx| this.open_scripts(None, cx))))
             .child(item("nav-reports", "Reports", "file-text", self.on_reports(), None).on_click(cx.listener(|this, _, _, cx| { this.reports.chosen(false); this.show(View::Reports, cx) })))
-            .child(div().flex_1()).child(item("nav-settings", "Settings", "settings", self.on_settings(), None).on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))))
+            .child(div().flex_1()).when(self.update_there(), |d| d.child(item("nav-update", "Update available", "download", false, None).text_color(c(TEXT)).on_click(cx.listener(|this, _, window, cx| this.open_updates(window, cx)))))
+            .child(item("nav-settings", "Settings", "settings", self.on_settings(), None).on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))))
     }
 
     fn profile_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {

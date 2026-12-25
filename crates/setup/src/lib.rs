@@ -2,6 +2,7 @@
 //! of the program, the licence texts, and a mark at the very end. Nothing is downloaded, and nothing is deleted that
 //! was not put there by an installer.
 mod system;
+pub mod update;
 
 pub use system::running;
 use netsonde_engine::rights;
@@ -177,6 +178,8 @@ impl Places {
 #[derive(Debug, Default)]
 pub struct Leftover { file: Option<PathBuf>, dir: PathBuf }
 impl Leftover {
+    /// The installer itself, if it was only downloaded for an update.
+    pub fn downloaded() -> Option<Self> { let file = std::env::current_exe().ok()?; let dir = update::folder(&file)?.to_path_buf(); Some(Self { file: Some(file), dir }) }
     /// Has it deleted a few seconds after this program has ended.
     pub fn clean(self) {
         let Some(file) = self.file else { return };
@@ -190,13 +193,16 @@ impl Leftover {
 pub enum Task { Install(Package), Uninstall, Broken }
 
 #[derive(Default, Debug, PartialEq, Eq)]
-pub struct Wishes { pub quiet: bool, pub all: bool, pub desktop: bool, pub uninstall: bool, besides: Option<u32> }
+pub struct Wishes { pub quiet: bool, pub all: bool, pub desktop: bool, pub uninstall: bool, pub update: bool, besides: Option<u32>, after: Option<u32> }
 
 impl Wishes {
     pub fn read(args: &[String]) -> Self {
         let has = |name: &str| args.iter().any(|a| a == name);
-        Self { quiet: has("--quiet"), all: has("--all"), desktop: has("--desktop"), uninstall: has("--uninstall"), besides: args.iter().find_map(|a| a.strip_prefix("--besides=")?.parse().ok()) }
+        let number = |name: &str| args.iter().find_map(|a| a.strip_prefix(name)?.parse().ok());
+        Self { quiet: has("--quiet"), all: has("--all"), desktop: has("--desktop"), uninstall: has("--uninstall"), update: has("--update"), besides: number("--besides="), after: number("--after=") }
     }
+    /// Waits until the Netsonde that wants to be updated is closed.
+    pub fn wait(&self) { if let Some(pid) = self.after { system::wait_for(pid) } }
     pub fn who(&self) -> For { if self.all { For::Everyone } else { For::Me } }
 }
 

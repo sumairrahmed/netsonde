@@ -14,6 +14,7 @@ mod scripts_view;
 mod settings_view;
 mod setup_view;
 mod theme;
+mod updates;
 mod view;
 
 use gpui_kit::*;

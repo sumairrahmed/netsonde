@@ -4211,7 +4211,7 @@ dependencies = [
 
 [[package]]
 name = "netsonde"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "embed-resource",
  "gpui-kit",
@@ -4225,14 +4225,14 @@ dependencies = [
 
 [[package]]
 name = "netsonde-core"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "quick-xml",
 ]
 
 [[package]]
 name = "netsonde-engine"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "netsonde-core",
  "windows 0.62.2",
@@ -4241,7 +4241,7 @@ dependencies = [
 
 [[package]]
 name = "netsonde-model"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "chrono",
  "netsonde-core",
@@ -4249,16 +4249,17 @@ dependencies = [
 
 [[package]]
 name = "netsonde-setup"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "netsonde-engine",
+ "serde_json",
  "windows 0.62.2",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "netsonde-store"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "netsonde-core",
  "rusqlite",

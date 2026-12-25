@@ -20,7 +20,9 @@ Click the name at the top left. The list holds this PC, the networks Windows is 
 
 Start the setup file. **Only for me** needs no administrator rights and lets you choose the folder. **For everyone on this PC** puts Netsonde in Program Files, and Windows asks for permission. Netsonde then is in the Start menu, and on the desktop if you want. Nothing is downloaded. If Nmap is missing, the last page leads to nmap.org.
 
-A newer setup file updates the Netsonde that is there; close Netsonde first. The scan history stays.
+**Updates.** Netsonde looks for a newer version of itself when it starts and once a day while it is open. If there is one, **Update available** appears above Settings. **Update now** downloads the setup file, checks that it is the one the release names, closes Netsonde, updates it and opens it again. Nothing is downloaded or installed before you press that. A portable copy leads to the download page instead: put the new files over the old ones and keep the folder `data`. GitHub is asked for the list of releases and sees your internet address; nothing about you or your networks is sent. You can turn it off under Settings, Updates.
+
+A newer setup file also updates the Netsonde that is there; close Netsonde first. The scan history stays.
 
 To uninstall, use Settings, Apps in Windows. The scan history stays there too, unless you tick that it should be deleted. Netsonde only deletes files it installed itself.
 
@@ -146,6 +148,7 @@ Choices count at once; there is nothing to save. They are kept with the scan his
 | Networks and history | Names for networks, how long scans are kept, and deleting the history of a network |
 | Reports | Folder, file type for lists, and whether hardware addresses and your notes about devices are included |
 | Display | Text size (the whole window grows along, as far as it has room) and a 12 or 24-hour clock |
-| About and privacy | Version, licences, and what leaves this PC |
+| Updates | This version, whether there is a newer one, and whether Netsonde looks for it |
+| About and privacy | Licences, and what leaves this PC |
 
 If fewer scans are kept, older ones are deleted for good after the next scan of their network. A scan with changes that nobody reviewed stays, with those after it, and so do the 23 scans before the oldest one kept, which are needed to compare it with.

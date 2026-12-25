@@ -18,10 +18,10 @@ const SMALLEST: (f32, f32) = (1080., 640.);
 const LICENCES: &str = include_str!("../assets/licences.txt");
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Topic { Nmap, Scanning, Changes, Networks, Reports, Display, About }
+enum Topic { Nmap, Scanning, Changes, Networks, Reports, Display, Updates, About }
 
 impl Topic {
-    const ALL: [Topic; 7] = [Topic::Nmap, Topic::Scanning, Topic::Changes, Topic::Networks, Topic::Reports, Topic::Display, Topic::About];
+    const ALL: [Topic; 8] = [Topic::Nmap, Topic::Scanning, Topic::Changes, Topic::Networks, Topic::Reports, Topic::Display, Topic::Updates, Topic::About];
     /// Icon, name, and what it is about.
     fn words(self) -> (&'static str, &'static str, &'static str) {
         match self {
@@ -31,7 +31,8 @@ impl Topic {
             Topic::Networks => ("network", "Networks and history", "Names, and how long scans are kept"),
             Topic::Reports => ("file-text", "Reports", "Where they are saved, and what is in them"),
             Topic::Display => ("monitor", "Display", "Text size and clock"),
-            Topic::About => ("shield", "About and privacy", "Version, licences and what leaves this PC"),
+            Topic::Updates => ("download", "Updates", "New versions of Netsonde"),
+            Topic::About => ("shield", "About and privacy", "Licences and what leaves this PC"),
         }
     }
 }
@@ -117,6 +118,8 @@ fn move_marks(path: &Path, rules: &netsonde_core::Rules) -> Result<(), String> {
 
 impl Netsonde {
     pub fn on_settings(&self) -> bool { self.view == View::Settings }
+
+    pub fn open_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) { self.prefs.at = Topic::Updates; self.open_settings(window, cx) }
 
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.read_nets(window, cx);
@@ -299,7 +302,8 @@ impl Netsonde {
             }
             Topic::Reports => (s.sheet.name().into(), if s.macs { "With hardware addresses" } else { "Without hardware addresses" }.into(), false),
             Topic::Display => (format!("Text at {}%", s.size), if s.clock24 { "24-hour clock" } else { "12-hour clock" }.into(), false),
-            Topic::About => (concat!("Netsonde ", env!("CARGO_PKG_VERSION")).into(), "No account, no reports home".into(), false),
+            Topic::Updates => self.update_state(),
+            Topic::About => ("No account".into(), "No reports home".into(), false),
         }
     }
 
@@ -439,8 +443,8 @@ impl Netsonde {
         let n = lines.len();
         div().flex().flex_col().gap_4().when(open, |d| d.flex_1().min_h_0())
             .child(img("brand/logo.svg").h(px(44.)).w(px(44. * 5.29)).flex_none().mb_2())
-            .child(div().flex_none().child("Netsonde has no account, does not look for updates, and sends nothing about you or your networks to its makers."))
-            .child(div().flex_none().text_color(c(SOFT)).child("Two things can reach others. To find the names of devices, Nmap asks the DNS server this PC uses. And a script marked “Tells an outside service” does what it says, but only after you agree."))
+            .child(div().flex_none().child("Netsonde has no account and sends nothing about you or your networks to its makers."))
+            .child(div().flex_none().text_color(c(SOFT)).child("Three things can reach others. To find the names of devices, Nmap asks the DNS server this PC uses. And a script marked “Tells an outside service” does what it says, but only after you agree. And unless you turn it off under Updates, GitHub is asked for a newer version."))
             .child(div().flex_none().text_color(c(SOFT)).child("Nmap is a separate program with a licence of its own. Netsonde starts the one on this PC and contains nothing of it. The names of hardware vendors are read from its files too, so looking one up sends nothing."))
             .child(div().flex_none().flex().child(button("licences", if open { "Hide licences" } else { "Licences" }).on_click(cx.listener(|this, _, _, cx| { this.prefs.licences = !this.prefs.licences; cx.notify() }))))
             .when(open, |d| d.child(div().flex_1().min_h(px(160.)).relative().border_t_1().border_color(c(RAISED)).child(uniform_list("licence-list", n, move |range, _, _| range.map(|i| {
@@ -454,6 +458,10 @@ impl Netsonde {
         let group = || div().flex().flex_col().gap_5();
         let body = match at {
             Topic::Nmap => self.nmap_settings(cx),
+            Topic::Updates => {
+                let tick = self.tick("updates", "Look for new versions", "When Netsonde starts, and once a day while it is open. GitHub is asked and sees your internet address, but nothing about you or your networks is sent", s.updates, cx, |s| s.updates = !s.updates).into_any_element();
+                self.update_settings(tick, cx)
+            }
             Topic::Scanning => {
                 let kinds = self.all_types().into_iter().map(|t| (t.name.clone(), t.name)).collect();
                 group().child(div().child(label("The scan button runs")).child(self.menu("kind", s.scan_type(&self.types).name, kinds, cx, |s, v| s.kind = v)))

@@ -24,6 +24,7 @@ struct Setup {
     message: Option<String>,
     hopeless: bool,
     broken: bool,
+    reopen: bool,
     left: Rc<RefCell<Option<Leftover>>>,
 }
 
@@ -34,6 +35,8 @@ pub fn run(task: Task, wishes: Wishes) {
         theme::apply(cx);
         // Whatever is left of the program that uninstalls itself goes once its window is closed.
         let left = Rc::new(RefCell::new(None::<Leftover>));
+        // An update was downloaded only for this.
+        if wishes.update { left.replace(Leftover::downloaded()); }
         let last = left.clone();
         cx.on_window_closed(move |cx, _| if cx.windows().is_empty() { if let Some(l) = last.take() { l.clean() } cx.quit() }).detach();
         let title = if matches!(task, Task::Uninstall) { "Uninstall Netsonde" } else { "Netsonde Setup" };
@@ -45,7 +48,11 @@ pub fn run(task: Task, wishes: Wishes) {
         };
         gpui_kit::open_window(options, cx, move |window, cx| {
             frame::hide_border(window);
-            cx.new(|_| Setup::new(task, &wishes, left))
+            cx.new(|cx| {
+                let mut this = Setup::new(task, &wishes, left);
+                if wishes.update && this.package.is_some() && this.old.is_some() { this.update(wishes, window, cx) }
+                this
+            })
         }).detach_and_log_err(cx);
     });
 }
@@ -64,7 +71,22 @@ impl Setup {
         let (package, uninstall) = match task { Task::Install(p) => (Some(p), false), Task::Uninstall => (None, true), Task::Broken => { message = Some("This installer is not complete. Download it again".into()); (None, false) } };
         if uninstall && old.is_none() && message.is_none() { message = Some("Netsonde is not installed on this PC, or was uninstalled already".into()) }
         let places = places.unwrap_or_default();
-        Self { dir: old.as_ref().map_or(places.program.clone(), |o| o.dir.clone()), desktop: places.on_desktop(), hopeless: message.is_some(), package, places, old, forget: false, nmap: netsonde_engine::find_nmap().is_some(), step: Step::Ready, message, left, broken }
+        Self { dir: old.as_ref().map_or(places.program.clone(), |o| o.dir.clone()), desktop: places.on_desktop(), hopeless: message.is_some(), package, places, old, forget: false, nmap: netsonde_engine::find_nmap().is_some(), step: Step::Ready, message, left, broken, reopen: false }
+    }
+
+    /// Asked for in Netsonde already: waits until that is closed, updates it and opens it again.
+    fn update(&mut self, wishes: Wishes, window: &mut Window, cx: &mut Context<Self>) {
+        self.step = Step::Busy;
+        let closed = cx.background_executor().spawn(async move { wishes.wait() });
+        cx.spawn_in(window, async move |this, cx| {
+            closed.await;
+            let _ = this.update(cx, |this, cx| { this.step = Step::Ready; this.reopen = true; this.go(cx) });
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+                let over = this.update_in(cx, |this, window, cx| { if matches!(this.step, Step::Done) && this.reopen { this.reopen = false; this.start(window, cx) } !matches!(this.step, Step::Busy) });
+                if over.unwrap_or(true) { return }
+            }
+        }).detach();
     }
 
     fn choose(&mut self, who: For, cx: &mut Context<Self>) {
@@ -117,7 +139,7 @@ impl Setup {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok((left, history)) => { this.left.replace(left); this.message = history; this.nmap = netsonde_engine::find_nmap().is_some(); this.step = Step::Done }
+                    Ok((left, history)) => { if left.is_some() { this.left.replace(left); } this.message = history; this.nmap = netsonde_engine::find_nmap().is_some(); this.step = Step::Done }
                     Err(e) => { this.message = Some(e.to_string()); this.step = Step::Ready }
                 }
                 cx.notify();
@@ -188,7 +210,7 @@ impl Setup {
             _ if self.hopeless => None,
             (Some(_), Step::Done, _) => Some("Start Netsonde"),
             (None, Step::Done, _) => None,
-            (Some(_), Step::Busy, _) => Some("Installing"),
+            (Some(_), Step::Busy, _) => Some(if self.old.is_some() { "Updating" } else { "Installing" }),
             (None, Step::Busy, _) => Some("Uninstalling"),
             (Some(_), _, Some(o)) if o.version != VERSION => Some("Update"),
             (Some(_), ..) => Some("Install"),

@@ -57,6 +57,16 @@ This makes the installer and the portable zip in `release\out`, with checksums. 
 
 To try it without changing the PC, set `NETSONDE_SETUP_TRIAL` to a folder: everything goes in there, and the registry entry goes to `HKCU\Software\Netsonde-Trial`. A signature would come after the package and hide it, so signing needs a change to `Package::read` first.
 
+**Releases and updates.** `crates/setup/src/update.rs` reads the releases of the repository on GitHub without signing in, so installed copies see a release only once the repository is public. To publish one:
+
+1. Raise `version` in `Cargo.toml` and run `pwsh release\build.ps1`.
+2. Commit, and make a release with the tag `v` and the version, such as `v0.1.0-alpha.2`. Mark early versions as pre-release: they are only offered to people who already use one.
+3. Attach the setup file, the portable zip and `SHA256SUMS.txt` under the names the script gave them. A release without the setup file or its checksum is passed over.
+
+An update is only used if it comes from the release page and matches its checksum. That protects against a broken or swapped download, but not against someone who can change the releases themselves; a signature would.
+
+To try it, set `NETSONDE_UPDATES` to `http://127.0.0.1:` and a port, where `/releases` answers like GitHub. Other addresses are not accepted.
+
 **Before publishing.** The files are not signed, so Windows SmartScreen warns people who download them. The licence question in [PLAN.md](../PLAN.md) has to be settled first.
 
 ## Name and logo

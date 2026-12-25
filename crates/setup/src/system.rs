@@ -1,11 +1,11 @@
 //! The parts of Windows an installer needs: its folders, the registry, shortcuts and the list of programs that run.
-use std::{ffi::OsString, io, os::windows::{ffi::{OsStrExt, OsStringExt}, io::{AsRawHandle, FromRawHandle, OwnedHandle}}, path::{Path, PathBuf}, ptr};
+use std::{ffi::{OsString, c_void}, io, os::windows::{ffi::{OsStrExt, OsStringExt}, io::{AsRawHandle, FromRawHandle, OwnedHandle}}, path::{Path, PathBuf}, ptr};
 use windows_sys::Win32::{
-    Foundation::{ERROR_FILE_NOT_FOUND, INVALID_HANDLE_VALUE},
+    Foundation::{ERROR_FILE_NOT_FOUND, GetLastError, INVALID_HANDLE_VALUE},
     Storage::FileSystem::{MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW},
     System::{Com::CoTaskMemFree, Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS},
         Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_DWORD, REG_SZ, RRF_RT_REG_SZ, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW},
-        SystemInformation::GetSystemWindowsDirectoryW, Threading::{GetExitCodeProcess, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, WaitForSingleObject}},
+        SystemInformation::GetSystemWindowsDirectoryW, Threading::{GetExitCodeProcess, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject}},
     UI::Shell::{FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_LocalAppData, FOLDERID_ProgramFiles, FOLDERID_Programs, FOLDERID_PublicDesktop, FOLDERID_UserProgramFiles, KF_FLAG_CREATE, SHGetKnownFolderPath},
 };
 
@@ -125,4 +125,62 @@ pub fn link(at: &Path, program: &Path) -> io::Result<()> {
         if com { CoUninitialize() }
         result.map_err(|e| io::Error::other(format!("the shortcut could not be made: {}", e.message())))
     }
+}
+
+pub const NONE: &str = "Netsonde has no public releases yet";
+
+/// Gets a file with Windows' own functions, which know the proxy of the company and check certificates. Only encrypted,
+/// but for servers on this PC. `going` gets the bytes so far and says whether to go on.
+pub fn download(url: &str, most: usize, going: &mut dyn FnMut(usize) -> bool) -> Result<Vec<u8>, String> {
+    use windows_sys::Win32::Networking::WinHttp::*;
+    struct Handle(*mut c_void);
+    impl Drop for Handle { fn drop(&mut self) { if !self.0.is_null() { unsafe { WinHttpCloseHandle(self.0) }; } } }
+    let (secure, rest) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) { (Some(r), _) => (true, r), (_, Some(r)) if r.starts_with("127.0.0.1:") => (false, r), _ => return Err("The address of the download is not a safe one".into()) };
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let (host, port) = match host.split_once(':') { Some((h, p)) => (h, p.parse().map_err(|_| "The address of the download is not a safe one")?), None => (host, 443) };
+    let failed = || match unsafe { GetLastError() } {
+        ERROR_WINHTTP_NAME_NOT_RESOLVED | ERROR_WINHTTP_CANNOT_CONNECT => "GitHub could not be reached".to_string(),
+        ERROR_WINHTTP_TIMEOUT => "GitHub did not answer in time".into(),
+        ERROR_WINHTTP_SECURE_FAILURE => "The connection to GitHub is not safe, so it was not used".into(),
+        n => format!("The connection to GitHub failed (error {n})"),
+    };
+    let ok = |yes: bool| if yes { Ok(()) } else { Err(failed()) };
+    let made = |h: *mut c_void| if h.is_null() { Err(failed()) } else { Ok(Handle(h)) };
+    // SAFETY: every text outlives its call, handles are closed in reverse order, and buffers have the sizes given.
+    unsafe {
+        let session = made(WinHttpOpen(wide("Netsonde").as_ptr(), if secure { WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY } else { WINHTTP_ACCESS_TYPE_NO_PROXY }, ptr::null(), ptr::null(), 0))?;
+        WinHttpSetTimeouts(session.0, 10_000, 10_000, 15_000, 20_000);
+        let server = made(WinHttpConnect(session.0, wide(host).as_ptr(), port, 0))?;
+        let request = made(WinHttpOpenRequest(server.0, wide("GET").as_ptr(), wide(format!("/{path}")).as_ptr(), ptr::null(), ptr::null(), ptr::null(), if secure { WINHTTP_FLAG_SECURE } else { 0 }))?;
+        ok(WinHttpSendRequest(request.0, ptr::null(), 0, ptr::null(), 0, 0, 0) != 0)?;
+        ok(WinHttpReceiveResponse(request.0, ptr::null_mut()) != 0)?;
+        let (mut status, mut size) = (0u32, 4u32);
+        ok(WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, ptr::null(), (&raw mut status).cast(), &mut size, ptr::null_mut()) != 0)?;
+        match status { 200 => {} 404 => return Err(NONE.into()), 403 | 429 => return Err("GitHub wants to be asked again later".into()), n => return Err(format!("GitHub answered with an error ({n})")) }
+        let (mut all, mut part) = (vec![], vec![0u8; 1 << 16]);
+        loop {
+            if !going(all.len()) { return Err("Cancelled".into()) }
+            let mut n = 0;
+            ok(WinHttpReadData(request.0, part.as_mut_ptr().cast(), part.len() as u32, &mut n) != 0)?;
+            if n == 0 { return Ok(all) }
+            all.extend_from_slice(&part[..n as usize]);
+            if all.len() > most { return Err("The download is larger than it should be".into()) }
+        }
+    }
+}
+
+pub fn sha256(data: &[u8]) -> String {
+    use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
+    let mut out = [0u8; 32];
+    // SAFETY: both buffers have the sizes given. A failure leaves zeros, which match nothing.
+    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, ptr::null(), 0, data.as_ptr(), data.len() as u32, out.as_mut_ptr(), 32) };
+    out.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn ticks() -> u128 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()) }
+
+/// Waits for another process to end, but not for ever.
+pub fn wait_for(pid: u32) {
+    // SAFETY: the handle is closed by its owner.
+    unsafe { let p = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid); if !p.is_null() { let p = OwnedHandle::from_raw_handle(p); WaitForSingleObject(p.as_raw_handle(), 20_000); } }
 }

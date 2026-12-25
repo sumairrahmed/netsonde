@@ -67,7 +67,7 @@ cargo run --release -p netsonde -- --sample
 
 ## Privacy
 
-Netsonde has no account, no telemetry and no update check. Scan history, names and notes stay in one file on your PC, which is not encrypted. Vendors are looked up in a file of your own Nmap, not online. Two things can reach others: Nmap asks your DNS server for device names, and scripts marked "Tells an outside service" do so after you agree.
+Netsonde has no account and no telemetry. Scan history, names and notes stay in one file on your PC, which is not encrypted. Vendors are looked up in a file of your own Nmap, not online. Three things can reach others: Nmap asks your DNS server for device names, and scripts marked "Tells an outside service" do so after you agree. And GitHub is asked for a newer version of Netsonde when it starts and once a day, which can be turned off in Settings.
 
 ## Scan only what you may
 
