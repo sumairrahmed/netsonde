@@ -76,6 +76,8 @@ pub struct Host {
     pub maker: Option<String>,
     pub model: Option<String>,
     pub name: Option<String>,
+    /// What it is called on the network, which can be another name than the one its owner gave it.
+    pub hostname: Option<String>,
     pub os: Option<String>,
     pub ports: Vec<Port>,
     pub kind: Kind,
@@ -93,7 +95,7 @@ pub struct Host {
 
 impl Host {
     pub fn new(addr: IpAddr) -> Self {
-        Self { addr, mac: None, vendor: None, maker: None, model: None, name: None, os: None, ports: vec![], kind: Kind::Unknown, quiet: false, this_pc: false, given: None, note: None, clues: vec![], scripts: vec![] }
+        Self { addr, mac: None, vendor: None, maker: None, model: None, name: None, hostname: None, os: None, ports: vec![], kind: Kind::Unknown, quiet: false, this_pc: false, given: None, note: None, clues: vec![], scripts: vec![] }
     }
     pub fn is_this_pc(&self) -> bool { self.this_pc || self.addr == IpAddr::from([127, 0, 0, 1]) }
     pub fn display_name(&self) -> String { self.given.clone().unwrap_or_else(|| self.usual_name()) }
@@ -125,7 +127,7 @@ impl Host {
                 || self.os.as_deref().unwrap_or("").to_lowercase().contains(&word)
                 || self.kind.label().to_lowercase().contains(&word)
                 || self.private() && "private".starts_with(&word)
-                || [&self.mac, &self.vendor, &self.maker, &self.model, &self.note].into_iter().flatten().any(|t| t.to_lowercase().contains(&word))
+                || [&self.mac, &self.vendor, &self.maker, &self.model, &self.note, &self.hostname].into_iter().flatten().any(|t| t.to_lowercase().contains(&word))
                 || self.name.as_deref().unwrap_or("").to_lowercase().contains(&word)
         })
     }
@@ -137,6 +139,14 @@ pub struct Coverage(pub Vec<(u16, u16)>);
 
 impl Coverage {
     pub fn all() -> Self { Self(vec![(0, u16::MAX)]) }
+    /// These ports, given in order.
+    pub fn of(ports: &[u16]) -> Self {
+        let mut out: Vec<(u16, u16)> = vec![];
+        for &p in ports { match out.last_mut() { Some(l) if p as u32 == l.1 as u32 + 1 => l.1 = p, _ => out.push((p, p)) } }
+        Self(out)
+    }
+    /// As nmap takes and gives it: "22,80-90".
+    pub fn text(&self) -> String { self.0.iter().map(|&(a, b)| if a == b { a.to_string() } else { format!("{a}-{b}") }).collect::<Vec<_>>().join(",") }
     pub fn parse(text: &str) -> Self {
         Self(text.split(',').filter_map(|part| {
             let (a, b) = part.split_once('-').unwrap_or((part, part));
@@ -160,4 +170,6 @@ pub struct Scan {
     pub complete: bool,
     /// What scripts reported about the network as a whole.
     pub scripts: Vec<(String, String)>,
+    /// What Netsonde found out about ports by itself, if it did.
+    pub checked: Option<crate::Checked>,
 }

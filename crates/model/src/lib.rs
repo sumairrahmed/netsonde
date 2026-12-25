@@ -3,13 +3,15 @@ pub mod sample;
 pub mod checks;
 mod log;
 mod settings;
+mod topology;
 pub mod report;
 
+pub use topology::{Branch, By, Layout, RAIL_Y, ROOT_Y, TILE, branches, layout};
 pub use settings::{Keep, Settings, speed};
 pub use log::{Cell, Event, Log, Track, what};
 
 use chrono::{DateTime, Local, TimeZone};
-use netsonde_core::{COMPARED, Change, Comparison, Expected, Host, DeviceChange, Kind, Port, Rules, Scan, Timeline, tidy_command};
+use netsonde_core::{COMPARED, Change, Comparison, Expected, Host, DeviceChange, Port, Rules, Scan, Timeline, tidy_command};
 use std::{collections::HashMap, net::IpAddr, sync::atomic::{AtomicBool, Ordering}};
 
 /// Scans in the chart. `from_scans` should get more than this, so that the oldest shown have something to compare with.
@@ -256,72 +258,6 @@ pub fn duration(s: i64) -> String {
     match s { 1 => "1 second".into(), ..60 => format!("{s} seconds"), 60..3600 => format!("{} min {} s", s / 60, s % 60), _ => format!("{} h {} min", s / 3600, s % 3600 / 60) }
 }
 
-/// One tile on the map: a device, or several that look the same.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Tile { pub rows: Vec<usize>, pub label: String, pub sub: String, pub kind: Kind, pub hot: bool, pub overflow: bool }
-
-pub struct Lane { pub group: &'static str, pub tiles: Vec<Tile> }
-
-pub const LANE_MAX: usize = 5;
-
-fn plural(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Router => "routers", Kind::Switch => "switches", Kind::AccessPoint => "access points", Kind::Server => "servers",
-        Kind::Database => "databases", Kind::Printer => "printers", Kind::Pc => "workstations", Kind::Laptop => "laptops", Kind::Storage => "storage devices",
-        Kind::Phone => "phones", Kind::Tablet => "tablets", Kind::Tv => "TVs", Kind::Speaker => "speakers", Kind::Console => "game consoles", Kind::Camera => "cameras", Kind::Smart => "smart home devices", Kind::Unknown => "devices",
-    }
-}
-
-fn tail(addr: IpAddr) -> String {
-    match addr { IpAddr::V4(a) => format!(".{}", a.octets()[3]), IpAddr::V6(a) => a.to_string() }
-}
-
-/// The device the map starts from (a router if there is one) and one lane per device type.
-pub fn map(net: &Network) -> (Option<usize>, Vec<Lane>) {
-    let root = net.rows.iter().position(|r| r.host.kind == Kind::Router)
-        .or_else(|| net.rows.iter().position(|r| r.host.is_this_pc()));
-    let lanes = GROUPS.iter().filter_map(|&group| {
-        let mut same: Vec<(Option<(&Option<String>, Vec<u16>)>, Vec<usize>)> = vec![];
-        let mut index: HashMap<(&Option<String>, Vec<u16>), usize> = HashMap::new();
-        for (i, r) in net.rows.iter().enumerate() {
-            if Some(i) == root || r.host.kind.group() != group { continue }
-            if !r.changes.is_empty() || r.waiting > 0 || r.host.given.is_some() || group == "Unknown" { same.push((None, vec![i])); continue }
-            let key = (&r.host.os, r.sockets.iter().map(|s| s.port).collect::<Vec<_>>());
-            // Databases stay apart from other servers even when their ports match.
-            match index.get(&key) {
-                Some(&at) if net.rows[same[at].1[0]].host.kind.group() == group => same[at].1.push(i),
-                _ => { index.insert(key.clone(), same.len()); same.push((Some(key), vec![i])) }
-            }
-        }
-        let mut tiles: Vec<Tile> = same.into_iter().map(|(_, rows)| {
-            let first = &net.rows[rows[0]];
-            let hot = first.hot();
-            let kind = first.host.kind;
-            let one_kind = rows.iter().all(|&i| net.rows[i].host.kind == kind);
-            let (label, sub) = match rows.as_slice() {
-                [_] => (first.host.display_name(), if hot { first.note() } else { tail(first.host.addr) }),
-                [a, b] => (format!("2 {}", if one_kind { plural(kind) } else { group_word(group) }),
-                    format!("{}, {}", tail(net.rows[*a].host.addr), tail(net.rows[*b].host.addr))),
-                many => (format!("{} {}", many.len(), if one_kind { plural(kind) } else { group_word(group) }),
-                    format!("{} to {}", tail(first.host.addr), tail(net.rows[*many.last().unwrap()].host.addr))),
-            };
-            Tile { rows, label, sub, kind, hot, overflow: false }
-        }).collect();
-        if tiles.len() > LANE_MAX {
-            tiles.sort_by_key(|t| (!t.hot, net.rows[t.rows[0]].host.given.is_none()));
-            let rest: Vec<usize> = tiles.split_off(LANE_MAX - 1).into_iter().flat_map(|t| t.rows).collect();
-            let hot = rest.iter().any(|&i| net.rows[i].hot());
-            tiles.push(Tile { label: format!("{} more", rest.len()), sub: "Show in list".into(), kind: net.rows[rest[0]].host.kind, rows: rest, hot, overflow: true });
-        }
-        (!tiles.is_empty()).then_some(Lane { group, tiles })
-    }).collect();
-    (root, lanes)
-}
-
-fn group_word(group: &str) -> &'static str {
-    match group { "Network" => "network devices", "Servers" => "servers", "Printers" => "printers", "Workstations" => "workstations", "Phones" => "phones and tablets", "Media" => "media devices", _ => "devices" }
-}
-
 fn local(ts: i64) -> Option<DateTime<Local>> { Local.timestamp_opt(ts, 0).single() }
 
 static HALF_DAYS: AtomicBool = AtomicBool::new(false);
@@ -372,20 +308,6 @@ mod tests {
         assert!(p.sentence(now()).starts_with("Port 443 (https) has closed"));
         let (cols, total) = net.columns(&net.filter("", None, false), 10);
         assert_eq!((cols.len(), total), (10, 10));
-    }
-
-    #[test] fn map_shows_every_device_once() {
-        for n in [22, 500] {
-            let net = sample::network(n);
-            let (root, lanes) = map(&net);
-            let mut all: Vec<usize> = lanes.iter().flat_map(|l| &l.tiles).flat_map(|t| t.rows.clone()).chain(root).collect();
-            all.sort();
-            assert_eq!(all, (0..n).collect::<Vec<_>>());
-            assert!(lanes.iter().all(|l| l.tiles.len() <= LANE_MAX));
-        }
-        let net = sample::network(22);
-        let labels: Vec<String> = map(&net).1.iter().flat_map(|l| &l.tiles).map(|t| t.label.clone()).collect();
-        assert!(labels.contains(&"6 workstations".into()) && labels.contains(&"2 switches".into()), "{labels:?}");
     }
 
     #[test] fn expected_changes_leave_the_review_list() {

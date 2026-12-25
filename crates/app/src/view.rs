@@ -1,4 +1,4 @@
-use crate::{changes_view::Changes, frame, new_scan_view::Draft, picker, reports_view::Reports, scans_view::Scans, scripts_view::{ScriptJob, Scripts}, settings_view::Prefs, icons::{icon, kind_icon}, label_view::Writing, networks::recognise, theme::{*, px}};
+use crate::{changes_view::Changes, frame, new_scan_view::Draft, picker, reports_view::Reports, scans_view::Scans, scripts_view::{ScriptJob, Scripts}, settings_view::Prefs, icons::{icon, kind_icon}, label_view::Writing, map_view::Map, networks::recognise, theme::{*, px}};
 use gpui_kit::component::{button::Button, input::{Input, InputEvent, InputState}, menu::{DropdownMenu as _, PopupMenuItem}, scroll::ScrollableElement as _, tooltip::Tooltip};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -72,8 +72,6 @@ pub struct Netsonde {
     pub changed_only: bool,
     shown: Vec<usize>,
     pub selected: Option<IpAddr>,
-    /// Several devices chosen together on the map.
-    pub fold: Option<(String, Vec<IpAddr>)>,
     pub port: Option<u16>,
     pub picked: HashSet<IpAddr>,
     /// What the scan button does.
@@ -84,7 +82,9 @@ pub struct Netsonde {
     pub notice: Option<String>,
     pub lines: Vec<SharedString>,
     output_open: bool,
-    pub zoom: f32,
+    pub map: Map,
+    /// Only these, after coming from a group on the map.
+    pub only: Option<(String, HashSet<IpAddr>)>,
     list_scroll: UniformListScrollHandle,
     line_scroll: UniformListScrollHandle,
     _search: Subscription,
@@ -141,13 +141,13 @@ impl Netsonde {
             message: (store.is_none() && sample.is_none()).then(|| "The file for scan history could not be opened or made, so nothing will be kept".into()).or(old.map(|e| format!("Older scans could not be sorted by network: {e}"))),
             store, sample: sample.is_some(), net: Network::empty(), scan_id: None, showing: None, scans: Scans::default(), changes: Changes::default(), reports, scripts: Scripts::new(window, cx), left: 0, notice: None, last_type: Profile::Services.into(), view,
             last_device_view: if view == View::Services { view } else { View::List },
-            query, search: String::new(), group: None, changed_only: false, shown: vec![], selected: None, fold: None, port: None, picked: HashSet::new(),
-            profile, running: None, lines: vec![], output_open: false, zoom: 1.,
+            query, search: String::new(), group: None, changed_only: false, shown: vec![], selected: None, port: None, picked: HashSet::new(),
+            profile, running: None, lines: vec![], output_open: false, map: Map::default(), only: None,
             list_scroll: UniformListScrollHandle::new(), line_scroll: UniformListScrollHandle::new(), _search,
         };
         match sample {
             Some(n) => { this.net = sample::network(n); this.after_load(cx); this.load_scans(cx) }
-            None => this.reload(cx),
+            None => { this.load_places(); this.reload(cx) }
         }
         if sample.is_none() { Self::watch_nets(cx) }
         if view == View::Reports { this.load_reports(cx) }
@@ -187,12 +187,12 @@ impl Netsonde {
             self.port = None;
         }
         if self.writing.as_ref().is_some_and(|w| Some(w.host.addr) != self.selected) { self.keep_label(cx) }
-        self.fold = None;
         self.refilter(cx);
     }
 
     pub fn refilter(&mut self, cx: &mut Context<Self>) {
         self.shown = self.net.filter(&self.search, self.group, self.changed_only);
+        if let Some((_, only)) = &self.only { self.shown.retain(|&i| only.contains(&self.net.rows[i].host.addr)) }
         if self.view != View::Services { self.shown.sort_by_key(|&i| { let r = &self.net.rows[i]; r.changes.is_empty() && !r.hot() }) }
         if self.on_reports() { self.make_reports() }
         if self.on_scripts() { self.make_scripts(cx) }
@@ -203,7 +203,6 @@ impl Netsonde {
         if self.writing.as_ref().is_some_and(|w| w.host.addr != addr) { self.keep_label(cx) }
         if self.selected != Some(addr) { self.details_scroll.set_offset(point(px(0.), px(0.))) }
         self.selected = Some(addr);
-        self.fold = None;
         self.port = None;
         cx.notify();
     }
@@ -215,7 +214,6 @@ impl Netsonde {
     pub fn show(&mut self, view: View, cx: &mut Context<Self>) {
         self.view = view;
         if matches!(view, View::List | View::Services) { self.last_device_view = view }
-        if view != View::Map { self.fold = None }
         if !matches!(view, View::List | View::Services | View::Map) { self.keep_label(cx) }
         if matches!(view, View::Scans | View::Changes) { self.load_scans(cx) }
         if view == View::Reports { self.load_reports(cx) }
@@ -229,8 +227,10 @@ impl Netsonde {
         self.reload(cx);
     }
 
-    pub fn show_group(&mut self, group: &'static str, cx: &mut Context<Self>) {
-        self.group = Some(group);
+    /// Shows these devices in the list, until that is taken back.
+    pub fn show_only(&mut self, name: String, list: Vec<IpAddr>, cx: &mut Context<Self>) {
+        self.only = Some((name, list.into_iter().collect()));
+        (self.group, self.changed_only) = (None, false);
         self.show(View::List, cx);
     }
 
@@ -293,7 +293,7 @@ impl Netsonde {
         self.lines.clear();
         (self.message, self.notice) = (None, None);
         let plan = Plan { target: self.target.clone(), exclude: self.exclude.clone(), options: kind.options };
-        match start(&nmap, &plan, self.settings.ask) {
+        match start(&nmap, &plan, self.settings.ask, self.settings.fast) {
             Err(e) => self.message = Some(e),
             Ok((handle, events)) => {
                 self.running = Some(Running { _handle: handle, events, plan, name: kind.name, phase: "Starting".into(), percent: 0., found: 0, devices: HashSet::new(), command: None, cancelling: false, strayed: false, job: None });
@@ -479,13 +479,9 @@ impl Netsonde {
 
     fn title(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let on_map = self.view == View::Map;
-        let zoom = |id: &'static str, label: &'static str, glyph: &'static str, f: fn(f32) -> f32, cx: &mut Context<Self>| {
-            text_button(id, label).size(px(36.)).justify_center().rounded(px(8.)).hover(|s| s.bg(c(PANEL))).tooltip(tip(label)).child(icon(glyph, 18., TEXT))
-                .on_click(cx.listener(move |this, _, _, cx| { this.zoom = f(this.zoom); cx.notify() }))
-        };
         div().flex_none().h(px(36.)).flex().items_center().gap_2()
             .child(div().flex_1().font_family(DISPLAY).text_size(px(28.)).line_height(px(36.)).font_weight(FontWeight::MEDIUM).child(match self.view { View::Map => "Map", View::Changes => "Changes", View::Scans => "Scans", View::Scripts => "Scripts", View::Reports => "Reports", View::New => "New scan", View::Settings => "Settings", _ => "Devices" }))
-            .when(on_map, |d| d.child(zoom("zoom-out", "Zoom out", "zoom-out", |z| (z - 0.2).max(0.6), cx)).child(zoom("zoom-fit", "Actual size", "maximize", |_| 1., cx)).child(zoom("zoom-in", "Zoom in", "zoom-in", |z| (z + 0.2).min(1.6), cx)))
+            .when(on_map && self.net.rows.len() > 1, |d| d.child(self.map_controls(cx)))
             .when(self.on_changes(), |d| d.child(self.changes_controls(window, cx)))
             .when(self.on_scripts(), |d| d.child(self.scripts_controls(cx)))
             .when((self.on_devices() || on_map) && !self.net.rows.is_empty(), |d| { let n = self.ticked().len(); d.child(text_button("export", "Export").h(px(36.)).px_3().gap_2().border_1().border_color(c(EDGE)).rounded(px(8.)).hover(|s| s.bg(c(PANEL)))
@@ -531,6 +527,8 @@ impl Netsonde {
         };
         div().flex_none().flex().items_center().gap_3().child(self.type_menu(cx))
             .child(checkbox("changed-only", "Changed only", self.changed_only).gap_2().child("Changed only").on_click(cx.listener(|this, _, _, cx| { this.changed_only = !this.changed_only; this.refilter(cx) })))
+            .when_some(self.only.as_ref(), |d, (name, _)| d.child(text_button("only", format!("Only {name}, show all again")).min_w_0().h(px(36.)).pl_3().pr_2().gap_2().rounded(px(8.)).bg(c(SELECTED)).hover(|s| s.bg(c(RAISED))).tooltip(tip("Show all devices again"))
+                .child(div().min_w_0().truncate().child(format!("Only {name}"))).child(icon("x", 14., SOFT)).on_click(cx.listener(|this, _, _, cx| { this.only = None; this.refilter(cx) }))))
             .child(div().flex_1())
             .child(div().p(px(3.)).flex().border_1().border_color(c(EDGE)).rounded(px(8.)).child(tab("tab-list", "List", "list", View::List, cx)).child(tab("tab-services", "Services", "grid-3x3", View::Services, cx)))
     }
@@ -630,11 +628,11 @@ impl Netsonde {
             return panel.p_6().text_color(c(SOFT)).child(if self.net.rows.is_empty() { "Device details appear here after a scan" } else { "Select a device to see its details" });
         };
         let (h, hot) = (&r.host, r.hot());
-        let writing = self.writing.as_ref().filter(|w| self.fold.is_none() && w.host.addr == h.addr);
+        let writing = self.writing.as_ref().filter(|w| w.host.addr == h.addr);
         let color = if hot { HOT } else { LIME };
         let current = r.sockets.iter().find(|s| Some(s.port) == self.port).or_else(|| r.sockets.iter().find(|s| s.state != SocketState::Open)).or(r.sockets.first());
-        let title = self.fold.as_ref().map(|f| f.0.clone()).unwrap_or(h.display_name());
-        let kind = match &self.fold { Some((_, m)) => format!("{} to {}", m[0], m[m.len() - 1]), None => if h.is_this_pc() { format!("Seen from the inside, at {}", h.addr) } else if h.private() && (h.kind == netsonde_core::Kind::Unknown || h.name.is_none() && h.given.is_none()) { "Uses a private address".into() } else { h.kind.label().to_string() } };
+        let title = h.display_name();
+        let kind = if h.is_this_pc() { format!("Seen from the inside, at {}", h.addr) } else if h.private() && (h.kind == netsonde_core::Kind::Unknown || h.name.is_none() && h.given.is_none()) { "Uses a private address".into() } else { h.kind.label().to_string() };
         let fact = |name: &'static str, value: Option<String>| value.map(|v| div().flex().gap_3().child(div().w(px(72.)).flex_none().text_color(c(SOFT)).child(name)).child(div().flex_1().min_w_0().child(v)));
         let action = |id: &'static str, name: String, glyph: &'static str| text_button(id, name.clone()).h(px(40.)).gap_3().rounded(px(6.)).child(icon(glyph, 18., SOFT)).child(name);
         let later = |id: &'static str, name: &'static str, glyph: &'static str| div().id(id).h(px(40.)).flex().items_center().gap_3().text_color(c(OFF)).tooltip(tip(LATER)).child(icon(glyph, 18., OFF)).child(name);
@@ -644,13 +642,8 @@ impl Netsonde {
             .child(div().flex().items_center().gap_4().child(icon(kind_icon(h.kind), 36., color))
                 .child(div().min_w_0().child(div().text_size(px(20.)).line_height(px(24.)).font_weight(FontWeight::MEDIUM).child(title)).child(div().text_color(c(SOFT)).child(kind))))
             .children(writing.map(|w| self.label_form(w, cx)))
-            .children(h.note.as_ref().filter(|_| self.fold.is_none() && writing.is_none()).map(|n| div().mt_4().flex().gap_3().child(div().pt(px(2.)).flex_none().child(icon("pencil", 16., SOFT))).child(div().flex_1().min_w_0().children(n.lines().map(|l| div().min_h(px(10.)).child(l.to_string()))))))
-            .child(match &self.fold {
-                None => div().mt_4().text_size(px(15.)).line_height(px(22.)).text_color(c(if hot { HOT } else { SOFT })).child(r.sentence(now())),
-                Some((_, members)) => div().mt_4().child(div().mb_2().text_color(c(SOFT)).child("These have the same system and open ports")).child(div().flex().flex_wrap().gap_y_1()
-                    .children(members.iter().take(24).filter_map(|&a| self.net.find(a)).map(|m| div().w(relative(0.5)).truncate().child(m.host.display_name())))
-                    .when(members.len() > 24, |d| d.child(div().text_color(c(SOFT)).child(format!("and {} more", members.len() - 24))))),
-            })
+            .children(h.note.as_ref().filter(|_| writing.is_none()).map(|n| div().mt_4().flex().gap_3().child(div().pt(px(2.)).flex_none().child(icon("pencil", 16., SOFT))).child(div().flex_1().min_w_0().children(n.lines().map(|l| div().min_h(px(10.)).child(l.to_string()))))))
+            .child(div().mt_4().text_size(px(15.)).line_height(px(22.)).text_color(c(if hot { HOT } else { SOFT })).child(r.sentence(now())))
             .when(r.sockets.is_empty(), |d| d.child(div().mt_5().text_color(c(SOFT)).child(if self.net.ports_checked == 0 { "This scan only looked for devices, so no ports were checked" } else if h.quiet { "It is on the network but did not answer Nmap, so its ports were not checked" } else { "No open ports found" })))
             .child(div().mt_5().flex().flex_wrap().gap_2().children(r.sockets.iter().map(|s| {
                 let (p, on) = (s.port, current.is_some_and(|c| c.port == s.port));
@@ -661,16 +654,16 @@ impl Netsonde {
             })))
             .when_some(current, |d, s| d.child(div().mt_3().child(div().font_weight(FontWeight::MEDIUM).child(format!("{} {}, {}", s.port, if s.service.is_empty() { "unknown" } else { &s.service }, match s.state { SocketState::Open => "open", SocketState::New => "new", SocketState::Closed => "closed" })))
                 .child(div().text_color(c(SOFT)).child(s.detail.clone())).children(s.scripts.iter().map(report))))
-            .when(self.fold.is_none() && !h.scripts.is_empty(), |d| d.child(div().mt_4().child(div().font_weight(FontWeight::MEDIUM).child("Checks on the device")).children(h.scripts.iter().map(report))))
+            .when(!h.scripts.is_empty(), |d| d.child(div().mt_4().child(div().font_weight(FontWeight::MEDIUM).child("Checks on the device")).children(h.scripts.iter().map(report))))
             .child(rule().pt_4().flex().flex_col().gap_2()
-                .when(self.fold.is_none(), |d| d.children(fact("Address", Some(h.addr.to_string()))).children(fact(if h.given.is_some() { "Own name" } else { "Name" }, h.name.clone().filter(|_| h.is_this_pc() || h.given.is_some()))).children(fact("MAC", h.mac.clone())))
+                .children(fact("Address", Some(h.addr.to_string()))).children(fact("Hostname", h.hostname.clone())).children(fact("Own name", h.name.clone().filter(|n| h.given.is_some() && Some(n) != h.hostname.as_ref()))).children(fact("MAC", h.mac.clone()))
                 .children(fact("Vendor", h.vendor.clone().or(h.private().then(|| "Hidden by a private address".into())).or(h.mac.as_ref().filter(|_| !self.sample).map(|_| "Not in this Nmap's list".into()))))
-                .when(self.fold.is_none(), |d| d.children(fact("Made by", h.maker.clone().filter(|m| Some(m) != h.vendor.as_ref()))).children(fact("Model", h.model.clone())))
+                .children(fact("Made by", h.maker.clone().filter(|m| Some(m) != h.vendor.as_ref()))).children(fact("Model", h.model.clone()))
                 .children(fact("System", Some(h.os.clone().unwrap_or("Not identified".into()))))
-                .when(self.fold.is_none(), |d| d.children(fact("Offers", Some(h.offers().join(", ")).filter(|o| !o.is_empty()).map(|o| o[..1].to_uppercase() + &o[1..]))).children(fact("Web page", h.clue(netsonde_core::About::Title).map(String::from))).children(fact("Group", h.clue(netsonde_core::About::Group).map(String::from)))
+                .children(fact("Offers", Some(h.offers().join(", ")).filter(|o| !o.is_empty()).map(|o| o[..1].to_uppercase() + &o[1..]))).children(fact("Web page", h.clue(netsonde_core::About::Title).map(String::from))).children(fact("Group", h.clue(netsonde_core::About::Group).map(String::from)))
                     .children(fact("Told by", Some(h.told_by().join(", ")).filter(|t| !t.is_empty())))
                     .when(h.private(), |d| d.child(div().mt_1().text_color(c(SOFT)).child("Phones and laptops make up an address so that nobody can follow them. When it changes, the same device shows up as a new one.")))
-                    .when(h.vendor.as_deref().is_some_and(netsonde_core::makes_chips), |d| d.child(div().mt_1().text_color(c(SOFT)).child("The vendor made the network chip, not necessarily the device.")))))
+                    .when(h.vendor.as_deref().is_some_and(netsonde_core::makes_chips), |d| d.child(div().mt_1().text_color(c(SOFT)).child("The vendor made the network chip, not necessarily the device."))))
             .child(rule().pt_2().flex().flex_col()
                 .when(!r.changes.is_empty() || r.waiting > 0, |d| d.child(action("accept", if r.expected() { "Marked as expected".into() } else { "Mark as expected".into() }, "check").when(r.expected(), |d| d.text_color(c(LIME))).on_click(cx.listener(|this, _, _, cx| this.accept(cx)))))
                 .child(if matches!((h.addr, &self.exclude), (IpAddr::V4(a), Some(e)) if e.contains(a)) {
@@ -678,10 +671,10 @@ impl Netsonde {
                 } else if let Some(why) = self.away(&self.target) {
                     div().id("deeper").h(px(40.)).flex().items_center().gap_3().text_color(c(OFF)).tooltip(tip(why)).child(icon("scan-search", 18., OFF)).child("Scan in depth").into_any_element()
                 } else if self.sample || self.running.is_some() { later("deeper", "Scan in depth", "scan-search").into_any_element() } else {
-                    action("deeper", "Scan in depth".into(), "scan-search").tooltip(tip(if h.addr.is_loopback() { "Checks all 65,535 ports. On this PC that can take about 45 minutes" } else { "Checks all 65,535 ports of this device, as a scan of its own. This can take a long time" })).on_click(cx.listener(|this, _, _, cx| this.scan_deeper(cx))).into_any_element()
+                    action("deeper", "Scan in depth".into(), "scan-search").tooltip(tip(if h.addr.is_loopback() { "Checks all 65,535 ports. That usually takes a minute or two" } else { "Checks all 65,535 ports of this device, as a scan of its own. Usually a few minutes; a device that keeps silent takes longer, and so does gentle speed" })).on_click(cx.listener(|this, _, _, cx| this.scan_deeper(cx))).into_any_element()
                 })
                 .child(action("script", "Run a script".into(), "terminal").on_click(cx.listener(|this, _, _, cx| this.open_scripts(this.selected, cx)))).child(later("trace", "Trace the route", "route"))
-                .when(self.fold.is_none() && writing.is_none(), |d| d.child(action("note", if h.given.is_some() || h.note.is_some() { "Change name and note" } else { "Add a name or note" }.into(), "pencil").on_click(cx.listener(|this, _, window, cx| this.write_label(window, cx)))))))
+                .when(writing.is_none(), |d| d.child(action("note", if h.given.is_some() || h.note.is_some() { "Change name and note" } else { "Add a name or note" }.into(), "pencil").on_click(cx.listener(|this, _, window, cx| this.write_label(window, cx)))))))
     }
 
     fn output(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -705,7 +698,7 @@ impl Netsonde {
             (None, None) if self.sample => ("Sample data, nothing was scanned".into(), SOFT),
             (None, None) => (match self.net.took { Some(s) => format!("{} scan took {}", if self.showing.is_some() { "This" } else { "Last" }, duration(s)), None => "Ready".into() }, SOFT),
         };
-        let planned = |options: &netsonde_core::Options| display_command(&Plan { target: self.target.clone(), exclude: self.exclude.clone(), options: options.clone() }, sweepable(&self.target, &self.nets).is_some());
+        let planned = |options: &netsonde_core::Options| display_command(&Plan { target: self.target.clone(), exclude: self.exclude.clone(), options: options.clone() }, sweepable(&self.target, &self.nets).is_some(), self.settings.fast && options.speed != netsonde_core::Speed::Gentle);
         let command = match &self.running {
             Some(r) => r.command.clone().unwrap_or_else(|| planned(&r.plan.options)),
             None => self.net.command.clone().unwrap_or_else(|| planned(if self.net.started.is_some() { &self.last_type.options } else { &self.profile.options })),

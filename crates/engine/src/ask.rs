@@ -4,7 +4,7 @@ use crate::{answers::*, net::LocalNet};
 use netsonde_core::{About, Clue, MOST_CLUES};
 use std::{
     collections::{HashMap, HashSet}, ffi::c_void, io::{ErrorKind, Read, Write}, net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket}, ptr,
-    sync::{Mutex, atomic::{AtomicBool, AtomicUsize, Ordering}}, thread, time::{Duration, Instant},
+    sync::{Arc, Mutex, atomic::{AtomicBool, AtomicUsize, Ordering}}, thread, time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     Foundation::INVALID_HANDLE_VALUE,
@@ -14,6 +14,7 @@ use windows_sys::Win32::{
 
 pub type Clues = HashMap<Ipv4Addr, Vec<Clue>>;
 const MDNS: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
+const LLMNR: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 252);
 const UPNP: Ipv4Addr = Ipv4Addr::new(239, 255, 255, 250);
 /// Descriptions and front pages are small.
 const MOST_BYTES: u64 = 256 * 1024;
@@ -64,6 +65,7 @@ fn talk(devices: &[Ipv4Addr], everyone: Option<&LocalNet>, stop: &AtomicBool) ->
             match port {
                 5353 => add(&mut out, from, read_mdns(&buf[..n])),
                 137 => add(&mut out, from, read_netbios(&buf[..n])),
+                5355 => add(&mut out, from, read_llmnr(&buf[..n], from)),
                 // UPnP may answer from any port.
                 _ => { let (clues, place) = read_upnp(&buf[..n], from); add(&mut out, from, clues); if let Some((port, path)) = place && places.iter().filter(|p| p.0 == from).count() < 4 { places.insert((from, port, path)); } }
             }
@@ -78,6 +80,9 @@ fn talk(devices: &[Ipv4Addr], everyone: Option<&LocalNet>, stop: &AtomicBool) ->
         for some in devices.chunks(16) {
             for &a in some {
                 for q in mdns_questions(Some(a)) { let _ = socket.send_to(&q, (a, 5353)); }
+                let q = llmnr_question(a);
+                let _ = socket.send_to(&q, (a, 5355));
+                if everyone.is_some() { let _ = socket.send_to(&q, (LLMNR, 5355)); }
                 let _ = (socket.send_to(&netbios_question(), (a, 137)), socket.send_to(&upnp_question(a), (a, 1900)));
             }
             // Listening in between keeps answers from piling up, and the network from being flooded.
@@ -146,6 +151,50 @@ pub fn this_pc() -> Vec<Clue> {
     });
     [(About::Name, std::env::var("COMPUTERNAME").ok()), (About::Maker, registry(BIOS, "SystemManufacturer").filter(real)), (About::Model, registry(BIOS, "SystemProductName").filter(real)), (About::System, system)]
         .into_iter().filter_map(|(a, t)| Clue::new(a, "Windows", &t?)).collect()
+}
+
+/// Names that the DNS server knows, looked up while the rest of the scan goes on. A server that does not answer keeps
+/// each lookup waiting for many seconds, so they are not waited for that long.
+#[derive(Default)]
+pub struct Names { found: Arc<Mutex<Clues>>, open: Arc<AtomicUsize>, asked: HashSet<Ipv4Addr>, last: Option<Instant> }
+
+impl Names {
+    const PATIENCE: Duration = Duration::from_secs(3);
+
+    pub fn look_up(&mut self, list: &[Ipv4Addr]) {
+        let new: Vec<Ipv4Addr> = list.iter().copied().filter(|a| !a.is_loopback() && self.asked.insert(*a)).collect();
+        if new.is_empty() { return }
+        self.last = Some(Instant::now());
+        let (new, next) = (Arc::new(new), Arc::new(AtomicUsize::new(0)));
+        for _ in 0..new.len().min(48) {
+            let (new, next, found, open) = (new.clone(), next.clone(), self.found.clone(), self.open.clone());
+            open.fetch_add(1, Ordering::SeqCst);
+            // Not waited for by anyone, so one that hangs keeps nothing from ending.
+            let begun = Instant::now();
+            let made = thread::Builder::new().stack_size(256 * 1024).spawn({ let open = open.clone(); move || {
+                while begun.elapsed() < Self::PATIENCE { let Some(&a) = new.get(next.fetch_add(1, Ordering::SeqCst)) else { break }; if let Some(c) = dns_name(a) { add(&mut found.lock().unwrap(), a, [c]) } }
+                open.fetch_sub(1, Ordering::SeqCst);
+            } });
+            if made.is_err() { open.fetch_sub(1, Ordering::SeqCst); }
+        }
+    }
+
+    /// What is known by now, or once everything is answered or has had its time.
+    pub fn finish(self, stop: &AtomicBool) -> Clues {
+        while self.open.load(Ordering::SeqCst) > 0 && self.last.is_some_and(|l| l.elapsed() < Self::PATIENCE) && !stop.load(Ordering::Relaxed) { thread::sleep(Duration::from_millis(20)) }
+        std::mem::take(&mut *self.found.lock().unwrap())
+    }
+}
+
+fn dns_name(addr: Ipv4Addr) -> Option<Clue> {
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, GetNameInfoW, NI_NAMEREQD, SOCKADDR_IN};
+    let mut from = SOCKADDR_IN { sin_family: AF_INET, ..Default::default() };
+    from.sin_addr.S_un.S_addr = u32::from_ne_bytes(addr.octets());
+    let mut name = [0u16; 256];
+    // SAFETY: both pointers are to locals of the sizes given. Sockets were set up when ports were looked for.
+    let ok = unsafe { GetNameInfoW((&raw const from).cast(), size_of::<SOCKADDR_IN>() as i32, name.as_mut_ptr(), 256, ptr::null_mut(), 0, NI_NAMEREQD as i32) } == 0;
+    let end = name.iter().position(|&c| c == 0)?;
+    ok.then(|| Clue::new(About::Name, "DNS", &String::from_utf16_lossy(&name[..end])))?
 }
 
 /// Ports where a web page without encryption is to be expected.

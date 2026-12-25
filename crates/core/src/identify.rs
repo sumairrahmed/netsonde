@@ -21,8 +21,10 @@ const ABOUT: [(About, &str); 8] = [(About::Name, "name"), (About::Model, "model"
 pub struct Clue { pub about: About, pub from: &'static str, pub text: String }
 
 /// The ways of learning something, in the order in which their names for a device are preferred.
-const SOURCES: [&str; 8] = ["Windows", "Cast", "AirPlay", "NetBIOS", "mDNS", "UPnP", "Ping", "Web page"];
+const SOURCES: [&str; 10] = ["Windows", "DNS", "Cast", "AirPlay", "NetBIOS", "LLMNR", "mDNS", "UPnP", "Ping", "Web page"];
 const LONGEST: usize = 120;
+/// Those that give the name of the computer, and not one for people to read.
+const HOSTNAMES: [&str; 5] = ["Windows", "DNS", "NetBIOS", "LLMNR", "mDNS"];
 /// More than this from one device is not information any more.
 pub const MOST_CLUES: usize = 60;
 
@@ -133,6 +135,8 @@ impl Host {
             list
         };
         let first = |about| by_source(about).first().map(|c| c.text.clone());
+        // A name that nmap found is from the DNS server.
+        let hostname = self.name.clone().or_else(|| by_source(About::Name).iter().find(|c| HOSTNAMES.contains(&c.from)).map(|c| c.text.clone()));
         let name = by_source(About::Name).iter().map(|c| c.text.as_str()).find(|n| telling(n)).map(String::from);
         let model = by_source(About::Model).iter().map(|c| c.text.as_str()).find(|n| telling(n)).map(String::from);
         let vendor = self.vendor.clone().filter(|v| v != "Private address").or_else(|| self.mac.as_deref().and_then(vendor::vendor).map(String::from));
@@ -146,7 +150,7 @@ impl Host {
         // Nmap and Windows only say that this computer is one.
         if self.this_pc && kind == Kind::Pc && (kind_in(&lower(&name)) == Some(Kind::Laptop) || kind_in(&lower(&model)) == Some(Kind::Laptop)) { kind = Kind::Laptop }
         if kind == Kind::Unknown {
-            kind = kind_in(&lower(&model)).or_else(|| kind_of_offers(&offers)).or_else(|| kind_in(&lower(&self.name.clone().or(name.clone())))).or_else(|| vendor.as_deref().and_then(kind_of_maker)).or_else(|| maker.as_deref().and_then(kind_of_maker))
+            kind = kind_in(&lower(&model)).or_else(|| kind_of_offers(&offers)).or_else(|| kind_in(&lower(&self.name.clone().or(name.clone())))).or_else(|| kind_in(&lower(&hostname))).or_else(|| vendor.as_deref().and_then(kind_of_maker)).or_else(|| maker.as_deref().and_then(kind_of_maker))
                 .or_else(|| open(62078).then_some(Kind::Phone)).or_else(|| (open(8008) && open(8009)).then_some(Kind::Tv))
                 // Several makers of televisions say only that theirs plays media.
                 .or_else(|| (offers.contains(&"MediaRenderer") && has(&["samsung", "lg ", "sony", "philips", "tcl", "hisense", "panasonic", "vizio"], &format!("{} ", lower(&maker)))).then_some(Kind::Tv))
@@ -175,7 +179,7 @@ impl Host {
             }.into()));
         if self.name.is_none() { self.name = name }
         (self.model, self.vendor, self.kind, self.os) = (model, vendor, kind, os);
-        self.maker = maker;
+        (self.maker, self.hostname) = (maker, hostname);
     }
 
     /// It uses an address it made up, so its maker cannot be looked up.
@@ -239,6 +243,17 @@ mod tests {
     #[test] fn the_exact_system_wins_over_the_same_in_general() {
         let system = |nmap: &str| { let mut h = Host { os: Some(nmap.into()), clues: vec![Clue::new(System, "Windows", "Windows 11 Pro 26H2").unwrap()], ..Host::new([10, 0, 0, 2].into()) }; h.identify(); h.os.unwrap() };
         assert_eq!([system("Windows"), system("Linux")], ["Windows 11 Pro 26H2", "Linux"]);
+    }
+
+    #[test] fn a_hostname_is_kept_beside_a_friendly_name() {
+        let both = |clues: &[(About, &'static str, &str)]| { let h = host("", clues); (h.display_name(), h.hostname.clone()) };
+        assert_eq!(both(&[(Name, "Cast", "Living room TV"), (Name, "mDNS", "b1946ac92492d2347c6235b4")]), ("Living room TV".into(), Some("b1946ac92492d2347c6235b4".into())));
+        assert_eq!(both(&[(Name, "mDNS", "Android-2")]).1.as_deref(), Some("Android-2"), "it says little, but it is the hostname");
+        assert_eq!(both(&[(Name, "UPnP", "Archer AX55")]).1, None);
+        assert_eq!(both(&[(Name, "mDNS", "desk"), (Name, "LLMNR", "DESK-1"), (Name, "DNS", "desk-1.office.lan")]).1.as_deref(), Some("desk-1.office.lan"));
+        let mut h = Host { name: Some("gw.lan".into()), ..Host::new([10, 0, 0, 1].into()) };
+        h.identify();
+        assert!(h.hostname.as_deref() == Some("gw.lan") && h.matches("gw.lan"));
     }
 
     #[test] fn nmap_knows_better() {

@@ -4,7 +4,7 @@ mod sites;
 pub use rusqlite::Error;
 pub use sites::{Sign, Site};
 use rusqlite::{Connection, Result, params};
-use netsonde_core::{Change, Expected, Label, Labels, Neighbor, Options, Plan, Profile, Scan, ScanType, Target, parse_xml, read_neighbors, write_neighbors};
+use netsonde_core::{Change, Checked, Expected, Label, Labels, Neighbor, Options, Plan, Profile, Scan, ScanType, Target, parse_xml, read_neighbors, write_neighbors};
 use std::{collections::HashMap, net::IpAddr, path::{Path, PathBuf}};
 
 pub struct Store(Connection);
@@ -47,10 +47,11 @@ impl Store {
              CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS names(target TEXT PRIMARY KEY, name TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS labels(id INTEGER PRIMARY KEY, target TEXT NOT NULL, addr TEXT NOT NULL, mac TEXT NOT NULL, name TEXT NOT NULL, note TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS places(target TEXT NOT NULL, grouping TEXT NOT NULL, addr TEXT NOT NULL, x REAL NOT NULL, y REAL NOT NULL, PRIMARY KEY(target, grouping, addr));
              CREATE TABLE IF NOT EXISTS scan_types(name TEXT PRIMARY KEY COLLATE NOCASE, options TEXT NOT NULL);",
         )?;
         // Files from before network scanning hold scans of this computer only.
-        for column in ["target TEXT NOT NULL DEFAULT '127.0.0.1'", "neighbors TEXT NOT NULL DEFAULT ''", "options TEXT NOT NULL DEFAULT ''", "took INTEGER"] {
+        for column in ["target TEXT NOT NULL DEFAULT '127.0.0.1'", "neighbors TEXT NOT NULL DEFAULT ''", "options TEXT NOT NULL DEFAULT ''", "took INTEGER", "checked TEXT NOT NULL DEFAULT ''"] {
             let name = column.split(' ').next().unwrap();
             let there: bool = c.query_row("SELECT count(*) FROM pragma_table_info('scans') WHERE name = ?1", [name], |r| r.get::<_, i64>(0))? > 0;
             if there { continue }
@@ -63,8 +64,8 @@ impl Store {
     }
 
     pub fn save(&self, plan: &Plan, scan: &Scan, profile: &str, xml: &[u8], neighbors: &[Neighbor]) -> Result<i64> {
-        self.0.execute("INSERT INTO scans(started, profile, complete, xml, target, neighbors, options, took) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![scan.started, profile, scan.complete, xml, plan.target.key(), write_neighbors(neighbors), plan.options.encode(), scan.finished.map(|f| f - scan.started)])?;
+        self.0.execute("INSERT INTO scans(started, profile, complete, xml, target, neighbors, options, took, checked) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![scan.started, profile, scan.complete, xml, plan.target.key(), write_neighbors(neighbors), plan.options.encode(), scan.finished.map(|f| f - scan.started), scan.checked.as_ref().map(Checked::encode).unwrap_or_default()])?;
         Ok(self.0.last_insert_rowid())
     }
 
@@ -83,13 +84,13 @@ impl Store {
     /// The latest `limit` complete scans of one target, up to and including the scan `upto` if given, oldest first.
     /// Rows that no longer parse are skipped. Devices carry the names and notes they have now.
     pub fn recent(&self, target: &Target, upto: Option<i64>, limit: u32) -> Result<Vec<Record>> {
-        let mut q = self.0.prepare("SELECT id, profile, xml, neighbors, options FROM scans WHERE complete = 1 AND target = ?1 AND id <= ?3 ORDER BY id DESC LIMIT ?2")?;
-        let rows = q.query_map(params![target.key(), limit, upto.unwrap_or(i64::MAX)], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, Vec<u8>>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?)))?;
+        let mut q = self.0.prepare("SELECT id, profile, xml, neighbors, options, checked FROM scans WHERE complete = 1 AND target = ?1 AND id <= ?3 ORDER BY id DESC LIMIT ?2")?;
+        let rows = q.query_map(params![target.key(), limit, upto.unwrap_or(i64::MAX)], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, Vec<u8>>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?)))?;
         let labels = self.labels()?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, profile, xml, neighbors, stored): (i64, String, _, _, _) = row?;
-            if let Ok(mut scan) = parse_xml(&xml) { scan.add_neighbors(&read_neighbors(&neighbors)); labels.apply(target, &mut scan.hosts); out.push(Record { id, options: options(&stored, &profile), profile, scan }) }
+            let (id, profile, xml, neighbors, stored, checked): (i64, String, _, _, _, _) = row?;
+            if let Ok(mut scan) = parse_xml(&xml) { if let Some(c) = Checked::decode(&checked) { scan.add_checked(c) } scan.add_neighbors(&read_neighbors(&neighbors)); labels.apply(target, &mut scan.hosts); out.push(Record { id, options: options(&stored, &profile), profile, scan }) }
         }
         out.reverse();
         Ok(out)
@@ -143,6 +144,17 @@ impl Store {
         Ok(if l.id != 0 { l.id } else { self.0.last_insert_rowid() })
     }
 
+    /// How far devices were moved on the map from where they usually are, for one way of grouping them.
+    pub fn places(&self, target: &Target, grouping: &str) -> Result<HashMap<IpAddr, (f32, f32)>> {
+        let mut q = self.0.prepare("SELECT addr, x, y FROM places WHERE target = ?1 AND grouping = ?2")?;
+        let rows = q.query_map(params![target.key(), grouping], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)? as f32, r.get::<_, f64>(2)? as f32)))?.collect::<Result<Vec<_>>>()?;
+        Ok(rows.into_iter().filter_map(|(a, x, y)| Some((a.parse().ok()?, (x, y)))).collect())
+    }
+    pub fn set_place(&self, target: &Target, grouping: &str, addr: IpAddr, at: (f32, f32)) -> Result<()> {
+        self.0.execute("INSERT OR REPLACE INTO places VALUES (?1, ?2, ?3, ?4, ?5)", params![target.key(), grouping, addr.to_string(), at.0 as f64, at.1 as f64]).map(|_| ())
+    }
+    pub fn clear_places(&self, target: &Target, grouping: &str) -> Result<()> { self.0.execute("DELETE FROM places WHERE target = ?1 AND grouping = ?2", params![target.key(), grouping]).map(|_| ()) }
+
     fn pairs(&self, sql: &str) -> Result<HashMap<String, String>> { self.0.prepare(sql)?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect() }
 
     /// Id and start of every scan of a target, oldest first.
@@ -156,7 +168,7 @@ impl Store {
     /// Removes every scan of a target, the marks made on them and what scripts reported, for good. Its name stays, and so do those of its devices.
     pub fn forget(&self, target: &Target) -> Result<()> {
         let all = self.0.unchecked_transaction()?;
-        for table in ["scans", "script_runs"] { all.execute(&format!("DELETE FROM {table} WHERE target = ?1"), [target.key()])?; }
+        for table in ["scans", "script_runs", "places"] { all.execute(&format!("DELETE FROM {table} WHERE target = ?1"), [target.key()])?; }
         all.commit()
     }
 
@@ -329,6 +341,17 @@ mod tests {
         assert!(s.labels().unwrap().is_empty());
     }
 
+    #[test] fn remembers_where_devices_were_put_on_the_map() {
+        let s = Store::in_memory().unwrap();
+        let (home, work) = (Target::parse("10.0.0.0/24").unwrap().at(1), Target::parse("10.0.0.0/24").unwrap().at(2));
+        let a: IpAddr = [10, 0, 0, 5].into();
+        for at in [(1., 2.), (-30.5, 40.)] { s.set_place(&home, "Type", a, at).unwrap() }
+        assert_eq!(s.places(&home, "Type").unwrap(), HashMap::from([(a, (-30.5, 40.))]));
+        assert!(s.places(&home, "Vendor").unwrap().is_empty() && s.places(&work, "Type").unwrap().is_empty());
+        s.clear_places(&home, "Type").unwrap();
+        assert!(s.places(&home, "Type").unwrap().is_empty());
+    }
+
     #[test] fn remembers_where_reports_were_saved() {
         let s = Store::in_memory().unwrap();
         let (a, b) = (Target::this_pc(), Target::parse("10.0.0.0/24").unwrap());
@@ -388,7 +411,12 @@ mod tests {
         assert_eq!(s.recent(&pc, None, 9).unwrap().len(), 1);
         let hosts = &s.recent(&net, None, 9).unwrap()[0].scan.hosts;
         assert!(hosts.len() == 2 && hosts[1].quiet && hosts[1].mac.as_deref() == Some("AA"));
-        assert_eq!(s.targets().unwrap(), [(net, 7), (pc, 5)]);
+        assert_eq!(s.targets().unwrap(), [(net.clone(), 7), (pc, 5)]);
+        // What was found out about ports before nmap ran is part of the scan.
+        let mut scan = parse_xml(xml).unwrap();
+        scan.add_checked(Checked { began: 3, ports: netsonde_core::Coverage(vec![(1, 100)]), devices: [([10, 0, 0, 1].into(), vec![80]), ([10, 0, 0, 9].into(), vec![])].into() });
+        s.save(&quick(&net), &scan, "Quick", xml, &[]).unwrap();
+        assert_eq!(s.recent(&net, None, 1).unwrap()[0].scan, scan);
     }
 
     #[test] fn remembers_what_to_leave_out_and_saved_types() {

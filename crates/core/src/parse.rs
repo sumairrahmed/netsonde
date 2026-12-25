@@ -81,6 +81,7 @@ pub fn parse_xml(bytes: &[u8]) -> Result<Scan, ParseError> {
                     hosts: vec![],
                     complete: false,
                     scripts: vec![],
+                    checked: None,
                 });
             }
             b"scaninfo" => if let Some(s) = scan.as_mut() && attr(e, "protocol").as_deref() == Some("tcp") {
@@ -144,7 +145,7 @@ fn finish(mut h: Host) -> Host {
 }
 
 /// Only claims a type when the evidence is plain; everything else stays "not identified".
-fn guess_kind(h: &Host) -> Kind {
+pub(crate) fn guess_kind(h: &Host) -> Kind {
     let open = |n| h.open_ports().any(|p| p.number == n);
     if h.is_this_pc() { Kind::Pc }
     else if open(9100) || open(631) && open(515) { Kind::Printer }

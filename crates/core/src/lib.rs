@@ -1,4 +1,5 @@
 //! Types, the nmap command builder, the XML parser and change detection. No UI, no I/O.
+mod checked;
 mod command;
 mod diff;
 mod identify;
@@ -10,7 +11,8 @@ mod parse;
 mod target;
 mod vendor;
 
-pub use command::{Options, Part, Plan, Ports, Profile, ScanType, Scripts, Speed, command_parts, display_command, left_out, scan_args, tidy_command};
+pub use checked::Checked;
+pub use command::{Options, Part, Plan, Ports, Profile, ScanType, Scripts, Speed, command_parts, display_command, left_out, look_args, scan_args, tidy_command};
 pub use diff::{COMPARED, Change, Expected, Comparison, DeviceChange, GONE_AFTER, Rules, Timeline};
 pub use identify::{About, Clue, MOST_CLUES};
 pub use label::{Label, Labels, shared};

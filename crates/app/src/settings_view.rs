@@ -445,6 +445,7 @@ impl Netsonde {
                         .when(!self.types.is_empty(), |d| d.child(note("Scan types you saved keep their own speed"))))
                     .child(self.field("Always leave out", &self.prefs.out, &self.prefs.out_error, if s.out.is_some() { "Never scanned, on any network" } else { "For devices that must not be touched, on any network" }))
                     .child(self.tick("ask", "Ask devices what they are", "For their name, model and system, with the messages that phones, printers and TVs find each other with. Without it, only Nmap talks to them", s.ask, cx, |s| s.ask = !s.ask))
+                    .child(self.tick("fast", "Find open ports the fast way", "Netsonde tries many ports at once, and Nmap looks at the open ones. Much faster than Nmap alone. Gentle scans never do it", s.fast, cx, |s| s.fast = !s.fast))
             }
             Topic::Changes => group()
                 .child(div().child(label("A device counts as gone")).child(self.menu("gone", s.gone, Settings::GONE.map(|n| (n, if n == 1 { "After missing 1 scan".to_string() } else { format!("After missing {n} scans in a row") })).into(), cx, |s, v| s.gone = v))

@@ -48,16 +48,30 @@ The Changes screen has three views. **To review** lists every change that nobody
 
 **Scans** lists every scan kept for the network, with what each one changed. From there you can open the results as they were, scan again the same way, copy the command, save Nmap's XML, or delete a scan. The XML has the full command in it, including the path of a temporary folder with your Windows user name. Hardware addresses are known only for devices on the same network as this PC. IPv6 and host names are not supported yet.
 
+## How open ports are found
+
+Windows tries a closed port three times before it says so, which takes 2 seconds, and Nmap's connect scan waits for that. Netsonde therefore finds the open ports itself: it tries each port once and silent ones a second time, up to 1,200 at the same time and 120 on one device. A device that answers nothing at all gets up to 480. Nmap then looks only at the ports that are open. A quick sweep of a home network with 8 devices went from 38 to 10 seconds; a second look for sleeping devices, added since, takes a few more. All 65,535 ports of one PC went from an estimated 45 minutes to a minute and a half.
+
+- What Nmap finds stays the same; the ports tried are the ones Nmap itself would try, read from its own list.
+- The command on screen is the one Nmap got, with only the open ports in it. The output says how many ports Netsonde tried. **Save as XML** saves Nmap's part, so closed ports are not in that file.
+- Gentle scans leave everything to Nmap, for devices that cannot take much at once. So do scans of more than 1,024 addresses on networks this PC is not on.
+- **Settings, Scanning, Find open ports the fast way** turns it off.
+
+Finding out what runs behind a port still takes Nmap up to 20 seconds or more, because some services answer late.
+
 ## What a device is
 
 Every scan also tries to find out what each device is. The details panel shows the vendor, maker, model, system and what the device offers, and "Told by" says where that came from. Results that are only likely say "probably".
+
+**Hostname** is what a device is called on the network. It is shown on a line of its own, because the name in the list can be a friendlier one, such as "Living room TV". Search finds both, and reports have a column for it. Many phones only say "Android", and some devices give no name at all.
 
 | Source | What it can tell |
 |---|---|
 | Hardware address | Who made the network hardware. Looked up in `nmap-mac-prefixes`, a file of the Nmap on this PC, so nothing is sent. An old Nmap does not know newer hardware |
 | mDNS, AirPlay and Cast | Name, model and services of phones, printers, TVs, speakers and Apple devices |
 | UPnP | Name, maker and model of routers, TVs and media devices |
-| NetBIOS | Name and workgroup of Windows computers and network storage |
+| NetBIOS and LLMNR | Name and workgroup of Windows computers and network storage |
+| DNS | The name your DNS server or router knows. Many home routers know none |
 | Ping | Whether the system is more likely Windows or something else |
 | Web page | The title of the page on an open web port |
 | Windows | Name, maker, model and version of this PC |
@@ -69,6 +83,14 @@ Devices on the scanned list are asked directly. If the scan covers a whole netwo
 They belong to the hardware address, so they follow the device when its address changes, and to other networks. If the hardware address is not known, as on networks behind a router, they belong to the address on that network. Devices behind a Wi-Fi repeater, which share its hardware address, are told apart by their address. Deleting the history of a network keeps them. Reports always contain the names; notes only go in if you turn that on under **Settings, Reports**. Notes are kept unencrypted, so do not write passwords in them.
 
 **Private addresses.** Phones, tablets and laptops often make up a hardware address so that they cannot be followed. Such a device is marked "private", because no vendor can be looked up for it. When it changes its address, it shows up as a new device, without the name you gave it. Many devices, phones above all, answer few questions or none, and stay "Unknown device". What a device says about itself is not checked and can be wrong.
+
+## Map
+
+The map is an open canvas with the router on top and a branch for each group: by **Type**, **Vendor** or **System**. Turn the mouse wheel to zoom at the pointer, drag the ground to move around, and drag a device to put it somewhere else. Its place is kept for that network and that way of grouping. The buttons on the left zoom, show everything again, and put devices back in order.
+
+A device with something to review is orange. Selecting one draws its whole line back to the router. A dashed line means that a device is on the network but did not answer Nmap. Click the name of a group to see its devices in the list. Networks with more than 40 devices show up to 8 of each group, those with changes first, and the rest under "more".
+
+The branches are groups, not cables. For a scan, every device is one step from the router, so it cannot tell which switch a device is plugged into.
 
 ## Scripts
 
@@ -91,7 +113,7 @@ Choices count at once; there is nothing to save. They are kept with the scan his
 | Topic | What can be set |
 |---|---|
 | Nmap | The folder of the Nmap to use. Also shows its version and what works on this PC |
-| Scanning | What the scan button runs, its speed, addresses that are never scanned on any network, and whether devices are asked what they are |
+| Scanning | What the scan button runs, its speed, addresses that are never scanned on any network, whether devices are asked what they are, and whether open ports are found the fast way |
 | Changes | After how many missed scans a device counts as gone, ports whose changes are not reported, and whether devices that come back are pointed out |
 | Networks and history | Names for networks, how long scans are kept, and deleting the history of a network |
 | Reports | Folder, file type for lists, and whether hardware addresses and your notes about devices are included |

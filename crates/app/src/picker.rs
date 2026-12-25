@@ -56,11 +56,13 @@ impl Netsonde {
             self.target = target;
             (self.group, self.changed_only, self.selected, self.port, self.message) = (None, false, None, None, None);
             self.picked.clear();
+            self.only = None;
             self.lines.clear();
             (self.showing, self.notice) = (None, None);
             self.clear_scans();
             self.clear_scripts();
             (self.exclude, self.left_here) = (None, None);
+            self.load_places();
             self.reload(cx);
             if self.on_reports() { self.load_reports(cx) }
             if self.on_scripts() { self.load_scripts(cx) }

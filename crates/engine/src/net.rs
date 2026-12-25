@@ -156,7 +156,7 @@ pub fn usable(target: &Target, net: &LocalNet) -> Vec<Ipv4Addr> {
 pub fn sweep(all: &[Ipv4Addr], net: &LocalNet, stop: &AtomicBool, report: impl Fn(f32, usize) + Sync) -> HashMap<Ipv4Addr, String> {
     let (next, done, found) = (AtomicUsize::new(0), AtomicUsize::new(0), Mutex::new(HashMap::new()));
     // Each unanswered address takes Windows a few seconds, nearly all of it waiting.
-    thread::scope(|s| for _ in 0..all.len().min(128) {
+    thread::scope(|s| for _ in 0..all.len().min(256) {
         let _ = thread::Builder::new().stack_size(128 * 1024).spawn_scoped(s, || while !stop.load(Ordering::Relaxed) {
             let Some(&addr) = all.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
             let mac = if addr == net.addr { Some(net.mac.clone()) } else { resolve(addr, net.interface) };

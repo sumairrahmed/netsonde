@@ -16,6 +16,7 @@ It is written in Rust and draws its own window with [GPUI](https://www.gpui.rs).
 
 ## What it does
 
+- **Fast.** It finds open ports itself, many at a time, and lets Nmap look only at those. In our test, checking 1,000 ports of one PC took 22 seconds instead of 68, with versions included.
 - **Finds quiet devices too.** On your own network it asks for hardware addresses, which every device has to answer, even when its firewall ignores Nmap.
 - **Tells you what a device is.** Vendor, model, type and system, from the hardware address and from what the device says about itself. Guesses are marked as guesses.
 - **Keeps track of changes.** New devices, ports that opened or closed, devices that left. A change stays on the list until you mark it as expected.
@@ -28,7 +29,7 @@ It is written in Rust and draws its own window with [GPUI](https://www.gpui.rs).
 <table>
   <tr>
     <td width="50%"><img src="docs/images/changes.png" alt="The list of changes to review"><br><b>Changes</b>: what is new since last time</td>
-    <td width="50%"><img src="docs/images/map.png" alt="The map with devices grouped by type"><br><b>Map</b>: devices grouped by type</td>
+    <td width="50%"><img src="docs/images/map.png" alt="The map with devices grouped by type"><br><b>Map</b>: an open canvas you can arrange</td>
   </tr>
   <tr>
     <td><img src="docs/images/newscan.png" alt="Setting up a new scan, with the Nmap command beside it"><br><b>New scan</b>: every choice shows in the command</td>

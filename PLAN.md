@@ -213,6 +213,8 @@ Each one ends in something that runs.
 | | *Networks kept apart, 2026-12-25* | *Done: networks recognised by router and Windows' own number, history separate for each, older scans sorted, Wi-Fi name and adapter hardware in the selector, no scan of a network this PC is not on. Changing networks during a scan is tested by its rules only, not by really changing. Not part of it: merging or splitting networks by hand, scanning the far end of a VPN into its own network's history* |
 | | *Name and logo, 2026-12-25* | *Done: called Netsonde, logo with depth after a board made by the person, icon in the program file, README for GitHub. The name was checked on GitHub and as a domain, not in trademark registers* |
 | | *Portable version, 2026-12-25* | *Done: a zip of about 10 MB that keeps its data beside itself, needs no Visual C++ runtime, and comes with the licence texts of all 372 libraries and checksums. Made by `release\build.ps1`. Tried on this PC only. The installer script is written but not built, because Inno Setup is not installed. Not part of it: signing, updates* |
+| | *Fast port finding, 2026-12-25* | *Done: open ports found by Netsonde, many at once, and only those given to Nmap; names looked up in parallel. Same open ports as Nmap alone on this PC and on 7 devices of a home network. Not tried: networks behind a router, networks with hundreds of devices* |
+| | *New map, 2026-12-25* | *Done, after design P on the canvas without its boxes: open canvas with zoom, moving around and devices that can be dragged, grouping by type, vendor or system. Tried with 22, 300 and 10,000 sample devices and one home network. Not part of it: real cabling (needs SNMP on managed switches), several subnets on one map* |
 | M1 | Core: builder, parser, runner, cancel, storage | Tests pass on real, truncated and malformed XML |
 | M2 | Main UI: scan bar, live host list, port table, details | A full scan can be done without the command line |
 | M3 | Design pass: theme, icons, empty states, palette | Screens agreed in both themes |
@@ -233,7 +235,7 @@ Each one ends in something that runs.
 ## 9. The PC it is developed on
 
 - Ready: Rust 1.100.1 (MSVC), VS 2022 Build Tools, Git
-- Local scans are slow with this Nmap: about 41 ms per quiet port, so 1,000 ports take about 45 s and all 65,535 about 45 minutes (estimated). Timing options (`--min-rate`, `--min-parallelism`, `--max-rtt-timeout`) barely changed it. Try again with a current Nmap.
+- Nmap alone is slow here: a closed port takes Windows 2 seconds to report. Netsonde finds open ports itself since 25 December 2026, so 1,000 ports take under a second and all 65,535 about 4, plus the time Nmap needs to identify services.
 - Needs updating: **Nmap 7.80**. Latest listed is 7.99.
 - Missing: **Npcap** is not installed (no service and no files of it on this PC), so Nmap falls back to connect mode, and SYN scans and OS detection do not work. The Nmap installer includes it. Latest listed is 1.88.
 

@@ -199,9 +199,9 @@ impl Source<'_> {
         let rows = self.rows().take(most).map(|r| {
             let h = &r.host;
             let ports = if self.net.ports_checked == 0 || h.quiet { Value::Missing("Not checked") } else { Value::Ports(h.open_ports().map(|p| p.number).collect()) };
-            vec![Value::some(Some(&name(h)), ""), Value::Text(h.addr.to_string()), Value::some(h.mac.as_deref(), ""), maker(h), Value::some(h.model.as_deref(), ""), Value::Text(h.kind.label().into()), Value::some(h.os.as_deref(), "Not identified"), ports, note(h)]
+            vec![Value::some(Some(&name(h)), ""), Value::Text(h.addr.to_string()), Value::some(h.hostname.as_deref(), ""), Value::some(h.mac.as_deref(), ""), maker(h), Value::some(h.model.as_deref(), ""), Value::Text(h.kind.label().into()), Value::some(h.os.as_deref(), "Not identified"), ports, note(h)]
         }).collect();
-        Table { title: "Devices", heads: vec!["Device", "Address", "Hardware address", "Maker", "Model", "Type", "System", "Open ports", "Note"], rows, main: [0, 1, 7] }
+        Table { title: "Devices", heads: vec!["Device", "Address", "Hostname", "Hardware address", "Maker", "Model", "Type", "System", "Open ports", "Note"], rows, main: [0, 1, 8] }
     }
 
     fn port_table(&self, most: usize) -> Table {
@@ -228,13 +228,13 @@ impl Source<'_> {
     fn all_in_one(&self, most: usize) -> Table {
         let rows = self.rows().flat_map(|r| {
             let h = &r.host;
-            let device = vec![Value::some(Some(&name(h)), ""), Value::Text(h.addr.to_string()), Value::some(h.mac.as_deref(), ""), maker(h), Value::some(h.model.as_deref(), ""), Value::Text(h.kind.label().into()), Value::some(h.os.as_deref(), "Not identified")];
+            let device = vec![Value::some(Some(&name(h)), ""), Value::Text(h.addr.to_string()), Value::some(h.hostname.as_deref(), ""), Value::some(h.mac.as_deref(), ""), maker(h), Value::some(h.model.as_deref(), ""), Value::Text(h.kind.label().into()), Value::some(h.os.as_deref(), "Not identified")];
             let mut lines: Vec<Vec<Value>> = h.open_ports().map(|p| { let mut l = device.clone(); l.extend([Value::Port(p.number), Value::some(Some(&p.service), ""), Value::some(Some(&p.product), ""), Value::some(Some(&p.version), "")]); l }).collect();
             if lines.is_empty() { let mut l = device; l.extend([Value::Missing(if self.net.ports_checked == 0 || h.quiet { "Not checked" } else { "None found" }), Value::Missing(""), Value::Missing(""), Value::Missing("")]); lines.push(l) }
             for l in &mut lines { l.push(note(h)) }
             lines
         }).take(most).collect();
-        Table { title: "Devices and open ports", heads: vec!["Device", "Address", "Hardware address", "Maker", "Model", "Type", "System", "Port", "Service", "Product", "Version", "Note"], rows, main: [0, 1, 7] }
+        Table { title: "Devices and open ports", heads: vec!["Device", "Address", "Hostname", "Hardware address", "Maker", "Model", "Type", "System", "Port", "Service", "Product", "Version", "Note"], rows, main: [0, 1, 8] }
     }
 
     /// Tables stop at `most` lines, so that a small preview of a large network is quick.
@@ -445,7 +445,7 @@ mod tests {
         let log = Log::default();
         let s = Source { net: &net, log: &log, span: None, name: String::new(), range: String::new(), only: None, macs: true, notes: true };
         let d = s.doc(Report::Devices, Format::Json, 2);
-        assert_eq!(d.tables[0].rows[1][7], Value::Missing("Not checked"));
+        assert_eq!(d.tables[0].rows[1][8], Value::Missing("Not checked"));
         assert_eq!((d.tables[0].rows[0][0].text().as_str(), plural(10_000, "device").as_str()), (SCANNER, "10,000 devices"));
         assert!(d.write(Format::Json).contains("\"open_ports\": null"));
         assert!(s.doc(Report::Ports, Format::Web, 2).summary.ends_with("except 1 that did not answer."));

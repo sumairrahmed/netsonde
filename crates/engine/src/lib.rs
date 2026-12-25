@@ -2,9 +2,10 @@
 mod answers;
 mod ask;
 mod net;
+mod ports;
 pub use net::{LocalNet, local_networks, sweepable};
 
-use netsonde_core::{use_vendors, Neighbor, Role, Plan, Scan, Script, ScriptRun, parse_xml, read_script_list, scan_args, tidy_command, without_command};
+use netsonde_core::{use_vendors, Checked, Coverage, Neighbor, Role, Plan, Scan, Script, ScriptRun, parse_xml, read_script_list, look_args, scan_args, tidy_command, without_command};
 use std::{
     collections::HashMap, env, fs,
     io::{BufRead, BufReader, Read},
@@ -13,7 +14,7 @@ use std::{
     process::{Child, ChildStdout, Command, Stdio},
     sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}, mpsc::{Receiver, Sender, channel}},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 #[derive(Debug)]
@@ -78,12 +79,13 @@ pub fn load_vendors(nmap: &Path) {
 }
 
 /// On a network this computer is connected to, Netsonde finds the devices and nmap checks them. Elsewhere nmap does both.
-/// With `ask`, devices are also asked for their name, model and system.
-pub fn start(nmap: &Path, plan: &Plan, ask: bool) -> Result<(ScanHandle, Receiver<Event>), String> {
+/// With `ask`, devices are also asked for their name, model and system. With `fast`, Netsonde finds the open ports itself
+/// and nmap only looks at those.
+pub fn start(nmap: &Path, plan: &Plan, ask: bool, fast: bool) -> Result<(ScanHandle, Receiver<Event>), String> {
     if !nmap.is_file() { return Err("Nmap could not be started: it is no longer where it was".into()) }
     if plan.count() == 0 { return Err("Every address is left out, so there is nothing to scan".into()) }
     let (tx, rx) = channel();
-    let job = Job { process: Process { nmap: nmap.into(), child: Default::default(), cancelled: Default::default(), tx: tx.clone() }, plan: plan.clone(), ask };
+    let job = Job { process: Process { nmap: nmap.into(), child: Default::default(), cancelled: Default::default(), tx: tx.clone() }, plan: plan.clone(), ask, fast };
     let handle = ScanHandle { child: job.process.child.clone(), cancelled: job.process.cancelled.clone() };
     thread::spawn(move || { let _ = tx.send(Event::Finished(with_file(|xml| job.nmap(xml)))); });
     Ok((handle, rx))
@@ -170,11 +172,17 @@ impl Process {
 /// All of the network is part of the scan and nothing on it is left out.
 fn whole(plan: &Plan, net: &net::LocalNet) -> bool { net.target().is_some_and(|t| net::usable(&t, net).into_iter().all(|a| plan.includes(a))) }
 
-struct Job { process: Process, plan: Plan, ask: bool }
+struct Job { process: Process, plan: Plan, ask: bool, fast: bool }
+
+/// Networks this computer is not on are searched for devices by trying ports, which takes long on large ones.
+const FAR: u64 = 1024;
+/// How often a quick scan looks again for devices that did not answer at first, before it calls them absent.
+const MORE_ROUNDS: u64 = 2;
 
 impl Job {
     fn nmap(&self, xml: &Path) -> Result<Finished, String> {
         let begun = Instant::now();
+        let began = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         let target = &self.plan.target;
         let nets = if target.is_this_pc() { vec![] } else { local_networks(false) };
         let mut seen: HashMap<Ipv4Addr, String> = HashMap::new();
@@ -183,25 +191,27 @@ impl Job {
             all.retain(|&a| self.plan.includes(a));
             (net, all)
         });
+        let near = sweep.is_some() || target.is_local();
+        // Gentle scans, and large networks elsewhere, are left to nmap altogether.
+        let quick = if self.fast && !self.plan.options.finds_only() && (near || self.plan.count() <= FAR) { ports::Pace::of(self.plan.options.speed).zip(ports::wanted(&self.process.nmap, &self.plan.options.ports)) } else { None };
+        // Twice, because phones that are saving power often miss the first time. A quick scan looks at the ports of the
+        // first ones meanwhile.
+        let rounds = if quick.is_some() { 1 } else { 2 };
         if let Some((net, all)) = &sweep {
-            // Twice, because phones that are saving power often miss the first time.
-            for round in 0..2 {
+            for round in 0..rounds {
                 let (before, missing) = (seen.len(), missing(all, &seen));
                 seen.extend(net::sweep(&missing, net, &self.process.cancelled, |share, found| {
-                    let _ = self.process.tx.send(Event::Progress { phase: format!("Looking for devices, {} found", before + found), percent: (round as f32 + share) * 50. });
+                    let _ = self.process.tx.send(Event::Progress { phase: format!("Looking for devices, {} found", before + found), percent: (round as f32 + share) * 100. / rounds as f32 });
                 }));
             }
         }
-        let mut found: Vec<Ipv4Addr> = seen.keys().copied().collect();
-        found.sort();
-        // With nothing found, nmap has a look of its own, so that an empty result is not Netsonde's mistake.
-        let found = (!found.is_empty()).then_some(found.as_slice());
-
-        let (out, errors) = self.process.spawn(scan_args(&self.plan, found, xml))?;
-
         // Windows forgets addresses on large networks, so its table is read again and again while nmap runs.
         let age = || begun.elapsed().as_millis().min(u32::MAX as u128 / 2) as u32 + 1000;
         let (mut looked, mut shown) = (begun, false);
+        // How often the search for missing devices went all the way round.
+        let swept = AtomicU64::new(0);
+        let mut checked: Option<Checked> = None;
+        let mut names = ask::Names::default();
         let (seen, over) = (Mutex::new(seen), AtomicBool::new(false));
         let own: Vec<Ipv4Addr> = nets.iter().map(|n| n.addr).collect();
         // Asking aloud reaches everyone on the network, so only if all of it is part of the scan.
@@ -213,14 +223,16 @@ impl Job {
             let mut told = told.lock().unwrap();
             for a in new { told.insert(a, answers.remove(&a).unwrap_or_default()); }
         };
-        if self.ask && !target.is_this_pc() { let _ = self.process.tx.send(Event::Line("Netsonde also asks the devices what they are, apart from Nmap: mDNS, UPnP, NetBIOS, a ping and the title of web pages".into())); }
-        thread::scope(|s| {
+        if self.ask && !target.is_this_pc() { let _ = self.process.tx.send(Event::Line("Netsonde also asks the devices what they are, apart from Nmap: mDNS, UPnP, NetBIOS, LLMNR, a ping and the title of web pages".into())); }
+        let errors = thread::scope(|s| {
         // Keeps looking for the devices still missing, so that one waking up late is not reported as gone.
         if let Some((net, all)) = &sweep { s.spawn(|| while !over.load(Ordering::SeqCst) {
             let missing = missing(all, &seen.lock().unwrap());
             let late = net::sweep(&missing, net, &over, |_, _| {});
             seen.lock().unwrap().extend(late);
-            for _ in 0..50 { if over.load(Ordering::SeqCst) { break } thread::sleep(Duration::from_millis(100)) }
+            swept.fetch_add(1, Ordering::SeqCst);
+            // Not at once again: a phone that sleeps now may be awake in a moment.
+            for _ in 0..if quick.is_some() { 15 } else { 50 } { if over.load(Ordering::SeqCst) { break } thread::sleep(Duration::from_millis(100)) }
         }); }
         // At the same time as nmap, so that it takes no longer. Those that turn up later are asked then.
         if self.ask && sweep.is_some() { s.spawn(|| while !over.load(Ordering::SeqCst) {
@@ -228,14 +240,39 @@ impl Job {
             ask_new(now);
             for _ in 0..20 { if over.load(Ordering::SeqCst) { break } thread::sleep(Duration::from_millis(100)) }
         }); }
+        let result = (|| {
+        let args = match &quick {
+            Some((pace, wanted)) => {
+                let c = self.find_ports(*pace, wanted, began, sweep.is_none(), &mut names, || {
+                    let whole_round = sweep.is_none() || swept.load(Ordering::SeqCst) >= MORE_ROUNDS;
+                    (seen.lock().unwrap().keys().copied().collect(), whole_round)
+                });
+                let busy: Vec<Ipv4Addr> = c.devices.iter().filter(|d| !d.1.is_empty()).map(|d| *d.0).collect();
+                let list = if busy.is_empty() { c.devices.keys().copied().collect() } else { busy };
+                let args = if list.is_empty() { scan_args(&self.plan, None, xml) } else { let args = look_args(&self.plan, &list, &Coverage::of(&c.open()), xml); checked = Some(c); args };
+                let _ = self.process.tx.send(Event::Progress { phase: "Nmap looks at the open ports".into(), percent: 0. });
+                args
+            }
+            None => {
+                let mut found: Vec<Ipv4Addr> = seen.lock().unwrap().keys().copied().collect();
+                found.sort();
+                // With nothing found, nmap has a look of its own, so that an empty result is not Netsonde's mistake.
+                scan_args(&self.plan, (!found.is_empty()).then_some(found.as_slice()), xml)
+            }
+        };
+        let (out, errors) = self.process.spawn(args)?;
         each_line(out, |line| {
             if !target.is_this_pc() && looked.elapsed().as_secs() >= 1 { seen.lock().unwrap().extend(net::seen(target, age())); looked = Instant::now() }
             if !shown && let Some(command) = recorded(xml) { shown = true; let _ = self.process.tx.send(Event::Command(command)); }
-            if let Some(event) = read_line(&line) { let _ = self.process.tx.send(event); }
+            // Open ports were told already if they were found first.
+            if let Some(event) = read_line(&line).filter(|e| checked.is_none() || !matches!(e, Event::OpenPort(..))) { let _ = self.process.tx.send(event); }
             let _ = self.process.tx.send(Event::Line(line));
         });
+        Ok::<_, String>(errors)
+        })();
         over.store(true, Ordering::SeqCst);
-        });
+        result
+        })?;
         let mut seen = seen.into_inner().unwrap();
         let last_error = errors.join().unwrap_or_default();
         // Both pipes are closed, so the process has ended or is about to.
@@ -247,6 +284,10 @@ impl Job {
         let explain = |e: String| if last_error.is_empty() { e } else { last_error.clone() };
         let xml = fs::read(xml).map_err(|e| explain(e.to_string()))?;
         let mut scan = parse_xml(&xml).map_err(|e| explain(e.to_string()))?;
+        if let Some(c) = checked {
+            for (a, clues) in names.finish(&self.process.cancelled) { told.lock().unwrap().entry(a).or_default().extend(clues) }
+            scan.add_checked(c);
+        }
         if self.ask && !self.process.cancelled.load(Ordering::SeqCst) {
             if !target.is_this_pc() { let _ = self.process.tx.send(Event::Progress { phase: "Asking devices what they are".into(), percent: 99. }); }
             ask_new(scan.hosts.iter().filter_map(|h| ask::v4(h.addr)).chain(neighbors.iter().map(|n| n.addr)).collect());
@@ -254,16 +295,45 @@ impl Job {
             let titles = ask::titles(&pages, &self.process.cancelled);
             let mut told = told.lock().unwrap();
             for (a, c) in titles { told.entry(a).or_default().extend(c) }
-            // Devices on other networks have no line of their own yet.
-            for (&addr, clues) in told.iter() {
-                if clues.is_empty() { continue }
-                match neighbors.iter_mut().find(|n| n.addr == addr) { Some(n) => n.clues = clues.clone(), None => neighbors.push(Neighbor { addr, mac: String::new(), vendor: String::new(), role: Role::Device, clues: clues.clone() }) }
-            }
+            drop(told);
             if target.is_this_pc() { neighbors.push(Neighbor { addr: Ipv4Addr::LOCALHOST, mac: String::new(), vendor: String::new(), role: Role::ThisPc, clues: vec![] }) }
             for n in &mut neighbors { if n.role == Role::ThisPc { n.clues = ask::this_pc() } }
         }
+        // Devices on other networks have no line of their own yet.
+        for (addr, clues) in told.into_inner().unwrap() {
+            if clues.is_empty() { continue }
+            match neighbors.iter_mut().find(|n| n.addr == addr) { Some(n) if n.role != Role::ThisPc => n.clues = clues, Some(_) => {}, None => neighbors.push(Neighbor { addr, mac: String::new(), vendor: String::new(), role: Role::Device, clues }) }
+        }
         scan.add_neighbors(&neighbors);
         Ok(Finished { scan, xml, neighbors, cancelled: self.process.cancelled.load(Ordering::SeqCst) })
+    }
+
+    /// Tries the ports of every device found so far, and again of those that turn up meanwhile. `found` gives them, and
+    /// whether the search for more has been all the way round.
+    fn find_ports(&self, pace: ports::Pace, wanted: &[u16], began: i64, far: bool, names: &mut ask::Names, found: impl Fn() -> (Vec<Ipv4Addr>, bool)) -> Checked {
+        let stop = || self.process.cancelled.load(Ordering::SeqCst);
+        let tell = |e: Event| { let _ = self.process.tx.send(e); };
+        let begun = Instant::now();
+        let mut c = Checked { began, ports: Coverage::of(wanted), devices: Default::default() };
+        let mut start: Vec<Ipv4Addr> = vec![];
+        if far {
+            let all: Vec<Ipv4Addr> = self.plan.target.addresses().filter(|a| self.plan.includes(*a)).collect();
+            start = if self.plan.target.is_local() { all } else { ports::who_answers(&all, pace, &stop, &mut |share| tell(Event::Progress { phase: "Looking for devices".into(), percent: share * 100. })) };
+        }
+        loop {
+            let (more, whole_round) = found();
+            let mut new: Vec<Ipv4Addr> = start.drain(..).chain(more).filter(|a| self.plan.includes(*a) && !c.devices.contains_key(a)).collect();
+            new.sort(); new.dedup();
+            if stop() || (new.is_empty() && whole_round) { break }
+            if new.is_empty() { thread::sleep(Duration::from_millis(100)); continue }
+            names.look_up(&new);
+            c.devices.extend(ports::find(&new, wanted, pace, &stop, &mut |share, open| {
+                if let Some((a, p)) = open { tell(Event::OpenPort(a.into(), p)) } else { tell(Event::Progress { phase: "Looking for open ports".into(), percent: share * 100. }) }
+            }));
+        }
+        let open: usize = c.devices.values().map(Vec::len).sum();
+        tell(Event::Line(format!("Netsonde tried {} ports on each of {} devices and found {open} open, in {:.1} seconds. Nmap looks at those now", wanted.len(), c.devices.len(), begun.elapsed().as_secs_f32())));
+        c
     }
 }
 
@@ -313,9 +383,10 @@ mod tests {
         assert!(!with("192.0.2.0/24", Some("192.0.2.77")) && !with("192.0.2.1-100", None) && !with("192.0.2.77", None));
     }
 
-    fn run(plan: &Plan) -> Option<Finished> {
+    fn run(plan: &Plan) -> Option<Finished> { run_with(plan, false) }
+    fn run_with(plan: &Plan, fast: bool) -> Option<Finished> {
         let Some(nmap) = find_nmap() else { eprintln!("nmap not installed, skipped"); return None };
-        let (_h, rx) = start(&nmap, plan, true).unwrap();
+        let (_h, rx) = start(&nmap, plan, true, fast).unwrap();
         Some(rx.iter().find_map(|e| match e { Event::Finished(r) => Some(r), _ => None }).unwrap().unwrap())
     }
 
@@ -328,10 +399,10 @@ mod tests {
     }
 
     #[test] fn missing_nmap_is_an_error_not_a_crash() {
-        assert!(start(Path::new("C:/nowhere/nmap.exe"), &plan(Target::this_pc(), Profile::Quick.options()), true).is_err());
+        assert!(start(Path::new("C:/nowhere/nmap.exe"), &plan(Target::this_pc(), Profile::Quick.options()), true, true).is_err());
         let all = plan(Target::this_pc(), Profile::Quick.options());
         let nothing = Plan { exclude: Some(all.target.clone()), ..all };
-        assert!(start(&std::env::current_exe().unwrap(), &nothing, true).is_err());
+        assert!(start(&std::env::current_exe().unwrap(), &nothing, true, true).is_err());
     }
 
     // The next ones run the installed nmap against this computer only.
@@ -341,6 +412,21 @@ mod tests {
         assert_eq!(end.scan.hosts.len(), 1);
         assert!(end.scan.hosts[0].is_this_pc() && end.scan.coverage.contains(445));
     }
+
+    #[test] fn finding_ports_first_gives_the_same_answers() {
+        let p = plan(Target::parse("127.0.0.2-4").unwrap(), Options { versions: false, ..Profile::Quick.options() });
+        let p = Plan { exclude: Target::parse("127.0.0.3").ok(), ..p };
+        let ((Some(slow), slow_took), (Some(fast), took)) = (timed(|| run(&p)), timed(|| run_with(&p, true))) else { return };
+        println!("nmap alone {slow_took:?}, ports first {took:?}");
+        let short = |f: &Finished| (f.scan.complete, f.scan.coverage.clone(), f.scan.hosts.iter().map(|h| (h.addr, h.name.clone(), h.quiet, h.open_ports().map(|p| (p.number, p.service.clone())).collect::<Vec<_>>())).collect::<Vec<_>>());
+        assert_eq!(short(&slow), short(&fast));
+        assert!(fast.scan.checked.is_some() && slow.scan.checked.is_none() && netsonde_core::left_out(&fast.scan.args) == p.exclude);
+        // With no port open anywhere, there is still a result.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let none = run_with(&plan(Target::this_pc(), Options { ports: Ports::parse(&closed.to_string()).unwrap(), ..Profile::Services.options() }), true).unwrap();
+        assert!(none.scan.complete && none.scan.hosts.len() == 1 && none.scan.hosts[0].open_ports().count() == 0 && none.scan.coverage.count() == 1);
+    }
+    fn timed<T>(f: impl FnOnce() -> T) -> (T, Duration) { let t = Instant::now(); (f(), t.elapsed()) }
 
     #[test] fn network_scan_finds_several_devices() {
         // Still this computer: all of 127.x is.
@@ -399,7 +485,7 @@ mod tests {
 
     #[test] fn cancel_stops_quickly() {
         let Some(nmap) = find_nmap() else { eprintln!("nmap not installed, skipped"); return };
-        let (h, rx) = start(&nmap, &plan(Target::this_pc(), Profile::AllPorts.options()), true).unwrap();
+        let (h, rx) = start(&nmap, &plan(Target::this_pc(), Profile::AllPorts.options()), true, true).unwrap();
         thread::sleep(Duration::from_millis(1500));
         let t = Instant::now();
         h.cancel();

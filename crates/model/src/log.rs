@@ -304,7 +304,7 @@ mod tests {
         assert_eq!((row(web).waiting, row(web).note().as_str(), row(web).hot(), row(web).expected()), (1, "1 earlier change", true, false));
         assert!(row(web).sentence(crate::now()).starts_with("1 change from an earlier scan"));
         assert_eq!((net.to_review(), net.filter("", None, true).len()), (6, 6));
-        assert!(crate::map(&net).1.iter().flat_map(|l| &l.tiles).any(|t| t.hot && t.label == "web-01"));
+        assert!(net.rows.iter().any(|r| r.hot() && r.host.display_name() == "web-01"));
     }
 
     #[test] fn marks_are_for_single_changes() {

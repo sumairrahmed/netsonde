@@ -397,7 +397,7 @@ impl Netsonde {
             let text = std::iter::once("nmap".to_string()).chain(parts.iter().map(|p| p.1.clone())).collect::<Vec<_>>().join(" ");
             let lit = self.draft.lit;
             let own = |t: &Target| sweepable(t, &self.nets).is_some();
-            let note = if self.away(&p.target).is_some() { None } else if own(&p.target) { Some("On your own network Netsonde finds the devices itself, and gives Nmap only those") }
+            let note = if self.away(&p.target).is_some() { None } else if own(&p.target) { Some(if self.settings.fast && p.options.speed != Speed::Gentle && !p.options.finds_only() { "Netsonde finds the devices and their open ports itself, which is much faster, and Nmap looks at those. With Nmap alone, this would be the command" } else { "On your own network Netsonde finds the devices itself, and gives Nmap only those" }) }
                 else if p.target.words().any(|w| Target::parse(w).is_ok_and(|t| t.count() > 1 && own(&t))) { Some("With other addresses added, Nmap looks for the devices on your own network too, and can miss quiet ones. Scan your own network by itself to find them all") }
                 else { None };
             // In pieces, so that a line ends only at a space or after a comma.

@@ -88,7 +88,7 @@ fn scan(ports: &str, coverage: &str) -> Scan {
         let args = scan_args(&plan("127.0.0.1", p.options()), None, Path::new("C:/a b/x.xml"));
         assert_eq!(args.last().unwrap(), "127.0.0.1");
         assert!(args.contains(&"C:/a b/x.xml".into()));
-        assert!(!display_command(&plan("127.0.0.1", p.options()), false).contains("-oX"));
+        assert!(!display_command(&plan("127.0.0.1", p.options()), false, false).contains("-oX"));
     }
 }
 
@@ -115,7 +115,7 @@ fn scan(ports: &str, coverage: &str) -> Scan {
     let t = plan("10.0.0.0/30,10.0.1.1", Profile::Quick.options());
     let args = scan_args(&t, None, Path::new("x.xml"));
     assert_eq!(args[args.len() - 2..], ["10.0.0.0/30", "10.0.1.1"]);
-    assert!(!args.contains(&"-Pn".into()) && display_command(&t, false).ends_with(" 10.0.0.0/30 10.0.1.1"));
+    assert!(!args.contains(&"-Pn".into()) && display_command(&t, false, false).ends_with(" 10.0.0.0/30 10.0.1.1"));
 }
 
 #[test] fn neighbors_fill_in_what_nmap_missed() {
@@ -165,7 +165,7 @@ fn device(last: u8, mac: &str, open: &[u16]) -> Host {
     Host { mac: (!mac.is_empty()).then(|| mac.into()), ports, ..Host::new([10, 0, 0, last].into()) }
 }
 fn at(started: i64, coverage: &str, hosts: Vec<Host>) -> Scan {
-    Scan { started, finished: None, args: String::new(), nmap_version: String::new(), coverage: Coverage::parse(coverage), hosts, complete: true, scripts: vec![] }
+    Scan { started, finished: None, args: String::new(), nmap_version: String::new(), coverage: Coverage::parse(coverage), hosts, complete: true, scripts: vec![], checked: None }
 }
 
 #[test] fn a_device_that_missed_a_scan_is_not_new() {
@@ -206,7 +206,7 @@ fn at(started: i64, coverage: &str, hosts: Vec<Host>) -> Scan {
 }
 
 #[test] fn options_give_the_right_command_and_survive_storage() {
-    let command = |o: Options| display_command(&plan("10.0.0.0/24", o), false).replace(" -PS22,53,80,135,139,443,445,515,3389,8080,9100", "");
+    let command = |o: Options| display_command(&plan("10.0.0.0/24", o), false, false).replace(" -PS22,53,80,135,139,443,445,515,3389,8080,9100", "");
     assert_eq!(Profile::ALL.map(|p| command(p.options())), ["nmap -sn -T4 10.0.0.0/24", "nmap -sT -F -T4 10.0.0.0/24", "nmap -sT -sV -T4 10.0.0.0/24", "nmap -sT -p- -sV -T4 10.0.0.0/24"]);
     let own = Options { ports: Ports::parse("22,80").unwrap(), versions: false, scripts: Scripts::Weaknesses, speed: Speed::Gentle };
     assert_eq!(command(own.clone()), "nmap -sT -p 22,80 --script \"vuln and not (external or dos)\" -T2 10.0.0.0/24");
@@ -226,7 +226,7 @@ fn at(started: i64, coverage: &str, hosts: Vec<Host>) -> Scan {
         let i = args.iter().position(|a| a == "--exclude").unwrap();
         assert_eq!(args[i + 1], "10.0.0.30-32,10.0.0.31,10.0.0.7,10.9.9.9");
     }
-    assert!(display_command(&p, true).ends_with("(devices found on 10.0.0.0/24)"));
+    assert!(display_command(&p, true, false).ends_with("(devices found on 10.0.0.0/24)"));
     let same = plan("10.0.0.0/24", Profile::Quick.options());
     assert_eq!(Plan { exclude: Some(same.target.clone()), ..same }.count(), 0);
     let raw = r#""C:\nmap.exe" -sT -T4 --exclude 10.0.0.30-32,10.0.0.7 -v --stats-every 1s -oX x.xml 10.0.0.1,20"#;

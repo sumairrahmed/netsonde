@@ -1,4 +1,4 @@
-use crate::Target;
+use crate::{Coverage, Target};
 use std::{collections::{BTreeMap, BTreeSet}, ffi::OsString, fmt, net::Ipv4Addr, path::Path};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -157,6 +157,28 @@ pub fn scan_args(plan: &Plan, found: Option<&[Ipv4Addr]>, xml: &Path) -> Vec<OsS
     args
 }
 
+/// Arguments for a closer look at devices whose open ports are known already. Without any, nmap only takes note of them.
+pub fn look_args(plan: &Plan, devices: &[Ipv4Addr], open: &Coverage, xml: &Path) -> Vec<OsString> {
+    let mut parts = flags(plan, true);
+    let ports = open.text();
+    if ports.is_empty() {
+        parts.retain(|p| matches!(p.0, Part::Speed | Part::Discovery | Part::Exclude));
+        parts.insert(0, (Part::Method, vec!["-sn".into()]));
+    } else if ports.len() < 8000 {
+        // A device that says yes to everything would make the list too long for a command, and is asked the usual way.
+        parts.retain(|p| p.0 != Part::Ports);
+        // They answered a moment ago, so there is no need to ask many times.
+        parts.insert(1, (Part::Ports, vec!["-p".into(), ports, "--max-retries".into(), "2".into()]));
+    }
+    // Names are looked up by Netsonde at the same time as everything else.
+    parts.push((Part::Discovery, vec!["-n".into()]));
+    let mut args: Vec<OsString> = parts.into_iter().flat_map(|f| f.1).map(Into::into).collect();
+    args.extend(["-v", "--stats-every", "1s", "-oX"].map(Into::into));
+    args.push(xml.into());
+    args.extend(compact(devices).into_iter().map(Into::into));
+    args
+}
+
 /// Addresses in nmap's short form, one word per /24: `10.0.0.1,7,20`.
 fn compact(list: &[Ipv4Addr]) -> Vec<String> {
     let mut nets: BTreeMap<[u8; 3], BTreeSet<u8>> = BTreeMap::new();
@@ -170,9 +192,11 @@ pub fn command_parts(plan: &Plan) -> Vec<(Part, String)> {
     flags(plan, false).into_iter().map(|(p, words)| (p, words.iter().map(quote).collect::<Vec<_>>().join(" "))).chain([(Part::Targets, plan.target.to_string())]).collect()
 }
 
-/// The command a scan would run. With `finds_first`, the addresses are not known until Netsonde has looked for devices.
-pub fn display_command(plan: &Plan, finds_first: bool) -> String {
+/// The command a scan would run. With `finds_first`, the addresses are not known until Netsonde has looked for devices,
+/// and with `ports_first` neither are the ports.
+pub fn display_command(plan: &Plan, finds_first: bool, ports_first: bool) -> String {
     let parts = command_parts(plan).into_iter().map(|(p, text)| match p {
+        Part::Ports if ports_first => "-p (open ports found)".into(),
         Part::Discovery if finds_first => "-Pn".into(),
         Part::Targets if finds_first => format!("(devices found on {text})"),
         _ => text,

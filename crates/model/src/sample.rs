@@ -54,6 +54,7 @@ pub fn scans(count: usize) -> [Scan; 2] {
         let (change, kind) = if copy > 0 { (0, if kind == Kind::Router { Kind::Server } else { kind }) } else { (change, kind) };
         let mut h = Host::new(IpAddr::V4(if copy == 0 { Ipv4Addr::new(192, 168, 10, n) } else { Ipv4Addr::new(10, (copy >> 8) as u8, copy as u8, n) }));
         h.name = (!name.is_empty()).then(|| if copy == 0 { name.into() } else { format!("{name}-{copy}") });
+        h.hostname = h.name.clone();
         h.mac = Some(format!("02:00:5E:{:02X}:{:02X}:{n:02X}", copy >> 8, copy as u8));
         (h.vendor, h.os, h.kind) = ((!vendor.is_empty()).then(|| vendor.into()), Some(os.into()), kind);
         h.ports = ports.iter().map(|&p| port(p, os)).collect();
@@ -65,7 +66,7 @@ pub fn scans(count: usize) -> [Scan; 2] {
         }
         after.push(h);
     }
-    let scan = |started, hosts| Scan { started, finished: Some(started + 41), args: "nmap -sT -sV".into(), nmap_version: String::new(), coverage: Coverage::all(), hosts, complete: true, scripts: vec![] };
+    let scan = |started, hosts| Scan { started, finished: Some(started + 41), args: "nmap -sT -sV".into(), nmap_version: String::new(), coverage: Coverage::all(), hosts, complete: true, scripts: vec![], checked: None };
     let t = now();
     [scan(t - 13 * 86400, before), scan(t - 600, after)]
 }
@@ -111,7 +112,7 @@ pub fn script_runs(net: &Network) -> Vec<Asked> {
             let (whole, name) = (h.clone(), h.display_name());
             for p in h.ports.iter_mut().filter(|p| only.contains(&p.number)) { p.scripts = say(&name, p.number, &whole).into_iter().map(|(a, b)| (a.to_string(), b)).collect() }
         }
-        Asked { at: t - 480, scripts: scripts.iter().map(|s| s.to_string()).collect(), args: args.into(), hosts: hosts.iter().map(|h| h.addr).collect(), scan: Scan { started: t - 480, finished: Some(t - 440), args: String::new(), nmap_version: String::new(), coverage: Coverage::default(), hosts, complete: true, scripts: vec![] } }
+        Asked { at: t - 480, scripts: scripts.iter().map(|s| s.to_string()).collect(), args: args.into(), hosts: hosts.iter().map(|h| h.addr).collect(), scan: Scan { started: t - 480, finished: Some(t - 440), args: String::new(), nmap_version: String::new(), coverage: Coverage::default(), hosts, complete: true, scripts: vec![], checked: None } }
     };
     vec![
         make(&["ssl-cert"], "", &[443], &|n, _, _| vec![("ssl-cert", match n { "web-01" => cert(n, "commonName=R11/organizationName=Let's Encrypt/countryName=US", 20), "printer-01" => cert(n, &format!("commonName={n}"), -190), "web-02" => cert(n, "commonName=R11/organizationName=Let's Encrypt/countryName=US", 71), _ => cert(n, &format!("commonName={n}"), 1900) })]),

@@ -98,6 +98,33 @@ fn mdns(p: &[u8]) -> Option<Vec<Clue>> {
 
 fn how(service: &str) -> &'static str { match service { "googlecast" => "Cast", "airplay" | "raop" | "companion-link" => "AirPlay", _ => "mDNS" } }
 
+/// Asks a Windows computer for its name in the way that came after NetBIOS.
+pub fn llmnr_question(addr: Ipv4Addr) -> Vec<u8> {
+    let [a, b, c, d] = addr.octets();
+    let mut p = vec![0x4e, 0x53, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+    question(&mut p, &format!("{d}.{c}.{b}.{a}.in-addr.arpa"));
+    // Here the class is a plain one.
+    let at = p.len() - 2;
+    p[at] = 0;
+    p
+}
+
+/// The name in an answer about `from` itself. A device could tell anything about others.
+pub fn read_llmnr(p: &[u8], from: Ipv4Addr) -> Option<Clue> {
+    let [a, b, c, d] = from.octets().map(|o| o.to_string());
+    let about = [d, c, b, a, "in-addr".into(), "arpa".into()];
+    if p.get(2)? & 0x80 == 0 || p[..2] != [0x4e, 0x53] { return None }
+    let mut at = 12;
+    for _ in 0..word(p, 4)? { at = labels(p, at)?.1 + 4 }
+    for _ in 0..word(p, 6)?.min(16) {
+        let (name, next) = labels(p, at)?;
+        let (kind, size) = (word(p, next)?, word(p, next + 8)?);
+        if kind as u16 == PTR && name.iter().map(|l| l.to_lowercase()).eq(about.iter().cloned()) { return Clue::new(About::Name, "LLMNR", &labels(p, next + 10)?.0.join(".")) }
+        at = next + 10 + size;
+    }
+    None
+}
+
 /// Asks for all names a Windows computer goes by.
 pub fn netbios_question() -> Vec<u8> {
     let mut p = vec![0x53, 0x4e, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 32];
@@ -232,6 +259,17 @@ mod tests {
         // A name that points at itself.
         assert!(read_mdns(&[0, 0, 0x84, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0xc0, 12, 0, 12, 0, 1]).is_empty());
         for t in ["", "<", "<title", "<title>", "<TITLE a='é'>x", "<titleé>", "HTTP/1.1 200\r\n\r\n"] { let _ = (read_title(t), read_description(t), read_web(t.as_bytes())); }
+    }
+
+    #[test] fn reads_the_name_of_a_newer_windows() {
+        let me = Ipv4Addr::new(10, 0, 0, 5);
+        let mut p = llmnr_question(me);
+        assert!(read_llmnr(&p, me).is_none(), "a question is no answer");
+        (p[2], p[7]) = (0x80, 1);
+        record(&mut p, &["5", "0", "0", "10", "in-addr", "arpa"], PTR, b"\x06DESK-1\0");
+        assert_eq!(read_llmnr(&p, me).unwrap().text, "DESK-1");
+        assert!(read_llmnr(&p, [10, 0, 0, 6].into()).is_none(), "about another device");
+        for i in 0..p.len() { read_llmnr(&p[..i], me); let old = p[i]; for b in [0, 0xff, 0xc0] { p[i] = b; read_llmnr(&p, me); } p[i] = old }
     }
 
     #[test] fn reads_windows_names() {
