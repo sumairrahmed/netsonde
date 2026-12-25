@@ -4218,6 +4218,7 @@ dependencies = [
  "netsonde-core",
  "netsonde-engine",
  "netsonde-model",
+ "netsonde-setup",
  "netsonde-store",
  "raw-window-handle",
 ]
@@ -4244,6 +4245,15 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "chrono",
  "netsonde-core",
+]
+
+[[package]]
+name = "netsonde-setup"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "netsonde-engine",
+ "windows 0.62.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

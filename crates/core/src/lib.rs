@@ -8,6 +8,7 @@ mod model;
 mod neighbor;
 mod nse;
 mod parse;
+mod request;
 mod target;
 mod vendor;
 
@@ -20,5 +21,6 @@ pub use model::{Coverage, Host, Kind, Port, Scan};
 pub use neighbor::{Neighbor, Role, read_neighbors, write_neighbors};
 pub use nse::{Effect, Fits, Script, ScriptRun, is_secret, read_script_list, without_command};
 pub use parse::{ParseError, parse_xml};
+pub use request::Request;
 pub use target::{MAX_ADDRESSES, Target};
 pub use vendor::{brand, makes_chips, use_vendors, vendor};

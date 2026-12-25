@@ -9,7 +9,6 @@ use netsonde_engine::sweepable;
 use netsonde_model::{duration, now, when};
 use netsonde_store::Run;
 
-const ADMIN: &str = "Needs administrator rights, which Netsonde cannot ask for yet";
 const OWN: &str = "Your own settings";
 const NAME_MAX: usize = 40;
 
@@ -99,6 +98,8 @@ impl Netsonde {
         let options = self.profile.options.clone();
         self.fill_draft(cx);
         self.set_options(options, window, cx);
+        // Whether nmap's driver works decides what can be chosen here.
+        if !self.sample { self.ask_nmap(cx) }
         self.show(View::New, cx);
     }
 
@@ -194,6 +195,7 @@ impl Netsonde {
             Ok(p) if self.must_ask(&p.target) && !self.draft.allowed => Some("Confirm that you have permission first".into()),
             Ok(_) if self.sample => Some("Start Netsonde without --sample to scan".into()),
             Ok(_) if self.running.is_some() => Some("Wait for the running scan to finish".into()),
+            Ok(p) if p.options.needs_rights() && self.no_rights().is_some() => self.no_rights().map(Into::into),
             Ok(p) => self.away(&p.target),
         }
     }
@@ -349,14 +351,19 @@ impl Netsonde {
                 .when_some(self.draft.list_error.clone().filter(|_| listed), |d, e| d.child(div().text_size(px(13.)).text_color(c(HOT)).child(e)));
             let identify = div().pt_2().flex().flex_wrap().gap_x_8().gap_y_2()
                 .child(checkbox("versions", "Services and versions", o.versions).gap(px(10.)).child("Services and versions").on_click(cx.listener(|this, _, _, cx| { this.draft.options.versions = !this.draft.options.versions; (this.draft.copied, this.draft.naming) = (false, false); cx.notify() })))
-                .child(checkbox("system", "Operating system, needs administrator rights", false).gap(px(10.)).text_color(c(OFF)).cursor_default().tooltip(tip(ADMIN)).child("Operating system").child(icon("shield", 16., OFF)));
+                .child(checkbox("system", "Operating system, asks for administrator rights", o.system).gap(px(10.)).child("Operating system").child(icon("shield", 16., if self.no_rights().is_some() { OFF } else { SOFT }))
+                    .map(|d| match self.no_rights().filter(|_| !o.system) {
+                        Some(why) => d.text_color(c(OFF)).cursor_default().tooltip(tip(why)),
+                        None => d.tooltip(tip("Windows asks for administrator rights when the scan starts")).on_click(cx.listener(|this, _, _, cx| { this.draft.options.system = !this.draft.options.system; (this.draft.copied, this.draft.naming) = (false, false); cx.notify() })),
+                    }));
+            let rights = self.no_rights();
             let scripts = self.choices("scripts", vec![("No scripts", o.scripts == Scripts::None, None, pick(|o| o.scripts = Scripts::None)), ("Standard checks", o.scripts == Scripts::Standard, None, pick(|o| o.scripts = Scripts::Standard)),
                 ("Known weaknesses", o.scripts == Scripts::Weaknesses, None, pick(|o| o.scripts = Scripts::Weaknesses))], cx).into_any_element();
             let (text, tone) = match o.scripts { Scripts::None => ("Only ports and services", SOFT), Scripts::Standard => ("Page titles, certificates, host keys and similar", SOFT), Scripts::Weaknesses => ("Tests for published flaws. Can upset fragile devices", HOT) };
-            let method = self.choices("method", vec![("Full connection", true, None, pick(|_| {})), ("Half-open", false, Some(ADMIN), pick(|_| {}))], cx).into_any_element();
+            let method = self.choices("method", vec![("Full connection", !o.half_open, None, pick(|o| o.half_open = false)), ("Half-open", o.half_open, rights.filter(|_| !o.half_open), pick(|o| o.half_open = true))], cx).into_any_element();
             form = form.child(self.section("Ports", &[Part::Ports], false, ports, cx)).child(self.section("Identify", &[Part::Versions], false, identify, cx))
                 .child(self.section("Scripts", &[Part::Scripts], false, line(scripts, text, tone), cx))
-                .child(self.section("Method", &[Part::Method], false, line(method, "Works without administrator rights", SOFT), cx));
+                .child(self.section("Method", &[Part::Method], false, line(method, match rights { Some(why) => why, None if o.half_open => "Asks for administrator rights. Fewer services take note of it", None => "Works without administrator rights" }, SOFT), cx));
         }
         let speeds = self.choices("speed", vec![("Gentle", o.speed == Speed::Gentle, None, pick(|o| o.speed = Speed::Gentle)), ("Normal", o.speed == Speed::Normal, None, pick(|o| o.speed = Speed::Normal)),
             ("Fast", o.speed == Speed::Fast, None, pick(|o| o.speed = Speed::Fast))], cx).into_any_element();
@@ -369,6 +376,7 @@ impl Netsonde {
         let (o, many) = (&plan.options, plan.target.count() > 1);
         let on = if plan.target.is_this_pc() { "this PC".to_string() } else if many { "each device".into() } else { plan.target.to_string() };
         let mut out = vec![];
+        if o.needs_rights() { out.push("Ask for administrator rights, for Nmap only".into()) }
         if !plan.target.is_this_pc() { out.push(if many { format!("Look for devices on {}", match plan.count() { 1 => "1 address".into(), n => format!("{} addresses", thousands(n as usize)) }) } else { format!("Look for {}", plan.target) }) }
         match &o.ports {
             Ports::None => if plan.target.is_this_pc() { out.push("Look up this PC".into()) },
@@ -379,6 +387,7 @@ impl Netsonde {
         }
         if !o.finds_only() {
             if o.versions { out.push("Identify services and versions".into()) }
+            if o.system { out.push("Work out the operating system".into()) }
             match o.scripts { Scripts::None => {} Scripts::Standard => out.push("Run the standard checks".into()), Scripts::Weaknesses => out.push("Test for known weaknesses".into()) }
         }
         out.push(match self.draft.runs.first() { Some(r) => format!("Compare with the scan from {}", when(r.started, now()).replacen("today at ", "", 1)), None => "Keep the results, to compare the next scan with".into() });
@@ -397,7 +406,7 @@ impl Netsonde {
             let text = std::iter::once("nmap".to_string()).chain(parts.iter().map(|p| p.1.clone())).collect::<Vec<_>>().join(" ");
             let lit = self.draft.lit;
             let own = |t: &Target| sweepable(t, &self.nets).is_some();
-            let note = if self.away(&p.target).is_some() { None } else if own(&p.target) { Some(if self.settings.fast && p.options.speed != Speed::Gentle && !p.options.finds_only() { "Netsonde finds the devices and their open ports itself, which is much faster, and Nmap looks at those. With Nmap alone, this would be the command" } else { "On your own network Netsonde finds the devices itself, and gives Nmap only those" }) }
+            let note = if self.away(&p.target).is_some() { None } else if own(&p.target) { Some(if self.settings.fast && p.options.ports_first() { "Netsonde finds the devices and their open ports itself, which is much faster, and Nmap looks at those. With Nmap alone, this would be the command" } else { "On your own network Netsonde finds the devices itself, and gives Nmap only those" }) }
                 else if p.target.words().any(|w| Target::parse(w).is_ok_and(|t| t.count() > 1 && own(&t))) { Some("With other addresses added, Nmap looks for the devices on your own network too, and can miss quiet ones. Scan your own network by itself to find them all") }
                 else { None };
             // In pieces, so that a line ends only at a space or after a comma.

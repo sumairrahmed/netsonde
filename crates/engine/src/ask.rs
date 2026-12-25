@@ -214,7 +214,9 @@ mod tests {
     }
 
     #[test] fn reads_a_page_and_gives_up_on_silence() {
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        // An address of its own: other tests try every port of 127.0.0.1 and would use up the one answer.
+        let at = Ipv4Addr::new(127, 0, 0, 77);
+        let l = TcpListener::bind((at, 0)).unwrap();
         let port = l.local_addr().unwrap().port();
         thread::spawn(move || for (i, s) in l.incoming().flatten().enumerate() {
             let mut s = s;
@@ -222,8 +224,8 @@ mod tests {
             if i == 0 { let _ = s.write_all(b"HTTP/1.0 200 OK\r\n\r\n<title>Router X1</title>"); } else { thread::sleep(Duration::from_secs(5)) }
         });
         let stop = AtomicBool::new(false);
-        assert_eq!(titles(&[(Ipv4Addr::LOCALHOST, port)], &stop)[&Ipv4Addr::LOCALHOST][0].text, "Router X1");
+        assert_eq!(titles(&[(at, port)], &stop)[&at][0].text, "Router X1");
         let begun = Instant::now();
-        assert!(titles(&[(Ipv4Addr::LOCALHOST, port)], &stop).is_empty() && begun.elapsed().as_secs() < 4);
+        assert!(titles(&[(at, port)], &stop).is_empty() && begun.elapsed().as_secs() < 4);
     }
 }

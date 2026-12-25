@@ -20,7 +20,11 @@ pub fn hide_border(window: &Window) {
 
 /// Minimize, maximize and close. Each hit area fills the header's height, and close reaches the window's edge,
 /// so throwing the mouse into the corner of a maximized window still closes it. Windows performs the action.
-pub fn controls(window: &Window) -> impl IntoElement {
+pub fn controls(window: &Window) -> impl IntoElement { buttons(window, true) }
+/// For a window that has one size.
+pub fn small_controls(window: &Window) -> impl IntoElement { buttons(window, false) }
+
+fn buttons(window: &Window, sizes: bool) -> impl IntoElement {
     let (size_name, size_icon) = if window.is_maximized() { ("Restore", "restore") } else { ("Maximize", "square") };
     let color = if window.is_window_active() { SOFT } else { OFF };
     let button = |name: &'static str, glyph: &'static str, area: WindowControlArea| {
@@ -33,6 +37,6 @@ pub fn controls(window: &Window) -> impl IntoElement {
     };
     div().h_full().flex().flex_none()
         .child(button("Minimize", "minus", WindowControlArea::Min))
-        .child(button(size_name, size_icon, WindowControlArea::Max))
+        .when(sizes, |d| d.child(button(size_name, size_icon, WindowControlArea::Max)))
         .child(button("Close", "x", WindowControlArea::Close))
 }

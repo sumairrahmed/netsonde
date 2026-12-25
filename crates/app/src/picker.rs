@@ -36,7 +36,7 @@ impl Netsonde {
     }
 
     pub fn toggle_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sample || self.running.is_some() { return }
+        if self.sample { return }
         self.picking = !self.picking;
         if self.picking {
             self.take_nets(local_networks(false), cx);
@@ -57,7 +57,7 @@ impl Netsonde {
             (self.group, self.changed_only, self.selected, self.port, self.message) = (None, false, None, None, None);
             self.picked.clear();
             self.only = None;
-            self.lines.clear();
+            if self.running.is_none() { self.lines.clear() }
             (self.showing, self.notice) = (None, None);
             self.clear_scans();
             self.clear_scripts();

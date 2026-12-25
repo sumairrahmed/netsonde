@@ -42,6 +42,8 @@ pub struct Row {
     /// How many earlier scans there were to compare with.
     pub earlier: usize,
     pub sockets: Vec<Socket>,
+    /// The scan is still going on, so nothing was compared yet.
+    pub live: bool,
 }
 
 impl Row {
@@ -53,7 +55,8 @@ impl Row {
 
     pub fn note(&self) -> String {
         match self.changes.as_slice() {
-            _ if self.earlier == 0 => "First scan".into(),
+            _ if self.earlier == 0 && !self.live => "First scan".into(),
+            _ if self.live && self.waiting == 0 => String::new(),
             _ if self.left() == 0 && self.waiting > 0 => format!("{} earlier {}", self.waiting, if self.waiting == 1 { "change" } else { "changes" }),
             [] if self.returning => "Seen again".into(),
             [] if self.since.is_none() => "Not scanned before".into(),
@@ -67,7 +70,8 @@ impl Row {
     }
 
     pub fn sentence(&self, now: i64) -> String {
-        if self.earlier == 0 { return "First scan, so there is nothing to compare with yet".into() }
+        if self.live && self.waiting == 0 { return "Still being scanned. Changes are worked out at the end".into() }
+        if self.earlier == 0 && !self.live { return "First scan, so there is nothing to compare with yet".into() }
         if self.left() == 0 && self.waiting > 0 { return if self.waiting == 1 { "1 change from an earlier scan is still to review".into() } else { format!("{} changes from earlier scans are still to review", self.waiting) } }
         let since = self.since.map(|t| since_label(t, now)).unwrap_or_default();
         let name = |p: u16| self.sockets.iter().find(|s| s.port == p && !s.service.is_empty())
@@ -138,11 +142,11 @@ impl Network {
             let socket = |p: &Port, state, detail| Socket { port: p.number, service: p.service.clone(), detail, state, scripts: p.scripts.clone() };
             let mut sockets: Vec<Socket> = h.open_ports().map(|p| {
                 let fresh = new_device || changes.contains(&Change::Opened(p.number));
-                socket(p, if fresh { SocketState::New } else { SocketState::Open }, if versions { p.detail() } else { "This scan did not check versions".into() })
+                socket(p, if fresh { SocketState::New } else { SocketState::Open }, if !now.complete && p.service.is_empty() { "Nmap has not looked at it yet".into() } else if versions { p.detail() } else { "This scan did not check versions".into() })
             }).collect();
             sockets.extend(closed.iter().map(|p| socket(p, SocketState::Closed, "No longer answers".into())));
             sockets.sort_by_key(|s| s.port);
-            Row { host: h.clone(), marked: changes.iter().copied().filter(|&ch| expected.has(h.addr, ch)).collect(), changes, waiting: 0, since, returning, earlier, sockets }
+            Row { host: h.clone(), marked: changes.iter().copied().filter(|&ch| expected.has(h.addr, ch)).collect(), changes, waiting: 0, since, returning, earlier, live: !now.complete, sockets }
         }).collect();
         let count = |f: fn(&Change) -> bool| all.iter().filter(|c| f(c)).count();
         Self {
@@ -160,6 +164,12 @@ impl Network {
             gone_hosts: diffs.gone,
             history: vec![],
         }
+    }
+
+    /// What a scan that is still going on has found by now. Totals and history stay those of the last one that ended.
+    pub fn live(scan: &Scan, rules: &Rules, last: Self) -> Self {
+        let now = Self::from_scans(std::slice::from_ref(scan), &Expected::default(), rules);
+        Self { rows: now.rows, ports_checked: now.ports_checked, ..last }
     }
 
     /// Takes in what earlier scans left to review.
@@ -308,6 +318,20 @@ mod tests {
         assert!(p.sentence(now()).starts_with("Port 443 (https) has closed"));
         let (cols, total) = net.columns(&net.filter("", None, false), 10);
         assert_eq!((cols.len(), total), (10, 10));
+    }
+
+    #[test] fn a_scan_under_way_claims_nothing() {
+        let scans = sample::scans(22);
+        let whole = Network::from_scans(&scans, &Expected::default(), &Rules::default());
+        let history = whole.history.clone();
+        let mut part = scans[1].clone();
+        part.complete = false;
+        part.hosts.truncate(9);
+        part.hosts[2].ports = vec![Port { number: 80, protocol: "tcp".into(), state: "open".into(), ..Default::default() }];
+        let net = Network::live(&part, &Rules::default(), whole);
+        assert_eq!((net.rows.len(), net.history, net.opened), (9, history, 3));
+        assert!(net.rows.iter().all(|r| r.live && !r.hot() && r.changes.is_empty() && r.note().is_empty() && r.sentence(now()).starts_with("Still being scanned")));
+        assert_eq!(net.rows[2].sockets[0].detail, "Nmap has not looked at it yet");
     }
 
     #[test] fn expected_changes_leave_the_review_list() {

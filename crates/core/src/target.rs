@@ -25,7 +25,7 @@ impl Target {
     }
 
     /// The same without a limit on how many addresses there are.
-    pub(crate) fn read(text: &str) -> Result<Self, String> {
+    pub fn read(text: &str) -> Result<Self, String> {
         let mut parts: Vec<(String, u32, u32)> = vec![];
         for word in text.split([',', ' ', '\t']).filter(|w| !w.is_empty()) {
             let part = part(word).ok_or_else(|| format!("\"{}\" is not an address, a range like 10.0.0.5-20 or a network like 10.0.0.0/24", word.chars().take(40).collect::<String>()))?;

@@ -4,7 +4,7 @@ use crate::{icons::icon, theme::{*, px}, view::{Netsonde, View, checkbox, text_b
 use gpui_kit::component::{button::Button, input::{Input, InputEvent, InputState}, menu::{DropdownMenu as _, PopupMenuItem}, scroll::ScrollableElement as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use netsonde_core::{Effect, Fits, Script, ScriptRun, is_secret, parse_xml};
+use netsonde_core::{Effect, Fits, Script, ScriptRun, is_secret, parse_xml, Target};
 use netsonde_engine::{Finished, scripts};
 use netsonde_model::{checks::{Answer, Asked, Check, Level, Tally}, now, sample, when};
 use netsonde_store::ScriptRecord;
@@ -258,7 +258,7 @@ impl Netsonde {
     }
 
     /// Takes in what the scripts reported. It is kept apart from the scans, so it never counts as a change.
-    pub fn finish_scripts(&mut self, job: ScriptJob, result: Result<Finished, String>, stopped: bool, cx: &mut Context<Self>) {
+    pub fn finish_scripts(&mut self, job: ScriptJob, target: &Target, result: Result<Finished, String>, stopped: bool, cx: &mut Context<Self>) {
         let f = match result {
             Ok(f) if f.scan.complete => f,
             _ if stopped => { self.message = Some(format!("{} cancelled. Nothing was saved", job.name)); return }
@@ -268,7 +268,9 @@ impl Netsonde {
         let hosts: Vec<IpAddr> = job.run.hosts.iter().map(|&a| a.into()).collect();
         self.notice = Some(if hosts.is_empty() { format!("{} finished", job.name) } else { format!("{} finished on {}", job.name, devices(hosts.len())) });
         let record = ScriptRecord { at: f.scan.started, scripts: job.run.scripts.clone(), args: job.run.told(), hosts, xml: f.xml };
-        if let Some(store) = &self.store && let Err(e) = store.add_script_run(&self.target, &record) { self.message = Some(format!("The answers could not be saved: {e}")) }
+        if let Some(store) = &self.store && let Err(e) = store.add_script_run(target, &record) { self.message = Some(format!("The answers could not be saved: {e}")) }
+        // Another network may have been opened meanwhile, which these answers are not about.
+        if *target != self.target { return }
         // Whatever is still being read from before is older than this.
         self.scripts.request += 1;
         self.scripts.runs.insert(0, Asked { at: record.at, scripts: record.scripts, args: record.args, hosts: record.hosts.into_iter().collect(), scan: f.scan });

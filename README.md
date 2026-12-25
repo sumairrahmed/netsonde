@@ -17,6 +17,7 @@ It is written in Rust and draws its own window with [GPUI](https://www.gpui.rs).
 ## What it does
 
 - **Fast.** It finds open ports itself, many at a time, and lets Nmap look only at those. In our test, checking 1,000 ports of one PC took 22 seconds instead of 68, with versions included.
+- **Shows results at once.** Devices and ports appear while the scan runs, and you can look at another network meanwhile.
 - **Finds quiet devices too.** On your own network it asks for hardware addresses, which every device has to answer, even when its firewall ignores Nmap.
 - **Tells you what a device is.** Vendor, model, type and system, from the hardware address and from what the device says about itself. Guesses are marked as guesses.
 - **Keeps track of changes.** New devices, ports that opened or closed, devices that left. A change stays on the list until you mark it as expected.
@@ -44,7 +45,11 @@ The pictures show a made-up office network.
 - Windows 11, 64-bit. Windows 10 may work but is untested.
 - [Nmap](https://nmap.org/download.html), installed separately.
 
-A recent Nmap knows more hardware vendors and services. Administrator rights and Npcap are not needed. Without them, Nmap's operating system detection, half-open scans and UDP scans are not available.
+A recent Nmap knows more hardware vendors and services. Administrator rights and Npcap are only needed to recognise operating systems and for half-open scans. Windows then asks, and only Nmap gets the rights. UDP scans are not available yet.
+
+## Install it
+
+There is a setup file and a portable zip, neither of which is available for download yet. `release\build.ps1` makes both. The [manual](docs/manual.md) describes installing, updating and uninstalling, and [Building and testing](docs/development.md) the silent mode for many PCs.
 
 ## Build it
 

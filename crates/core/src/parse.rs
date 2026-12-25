@@ -105,7 +105,8 @@ pub fn parse_xml(bytes: &[u8]) -> Result<Scan, ParseError> {
             b"hostname" => if let Some(h) = host.as_mut() && h.name.is_none() {
                 h.name = attr(e, "name").filter(|n| !n.is_empty())
             },
-            b"osmatch" => if let Some(h) = host.as_mut() && h.os.is_none() { h.os = attr(e, "name") },
+            b"osmatch" => if let Some(h) = host.as_mut() && h.os.is_none() { h.os = attr(e, "name").map(|n| if attr(e, "accuracy").and_then(|a| a.parse::<u8>().ok()).is_some_and(|a| a < 95) { format!("{n}, probably") } else { n }) },
+            b"osclass" => if told == Kind::Unknown { told = attr(e, "type").map_or(told, |t| kind_of_nmap(&t)) },
             b"port" if host.is_some() => {
                 let p = Port {
                     number: attr(e, "portid").and_then(|n| n.parse().ok()).unwrap_or(0),

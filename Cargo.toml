@@ -11,6 +11,7 @@ publish = false
 netsonde-core = { path = "crates/core" }
 netsonde-engine = { path = "crates/engine" }
 netsonde-model = { path = "crates/model" }
+netsonde-setup = { path = "crates/setup" }
 netsonde-store = { path = "crates/store" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 quick-xml = "0.41"

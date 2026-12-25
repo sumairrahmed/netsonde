@@ -6,7 +6,7 @@
 cargo run --release -p netsonde
 ```
 
-Nmap must be installed; Netsonde finds it in Program Files or on PATH. Scans use `-sT`, so neither administrator rights nor Npcap is needed.
+Nmap must be installed; Netsonde finds it in Program Files or on PATH. Scans use `-sT`, so neither administrator rights nor Npcap is needed, except for operating systems and half-open scans. For those, `crates/engine/src/rights.rs` starts a second copy with `--with-rights`; its tests run both sides without any rights.
 
 | Option | Effect |
 |---|---|
@@ -42,11 +42,20 @@ Icons are from [Lucide](https://lucide.dev) (ISC licence, included beside the ic
 pwsh release\build.ps1
 ```
 
-This makes the portable zip in `release\out`, with checksums. The first run compiles every library again, because the program for other PCs is built differently: the C runtime is part of it, so that a new Windows needs nothing else, and file paths of the PC it was built on are left out. The script stops if it still finds the user or computer name in the program. It works offline once the libraries are there.
+This makes the installer and the portable zip in `release\out`, with checksums. The first run compiles every library again, because the program for other PCs is built differently: the C runtime is part of it, so that a new Windows needs nothing else, and file paths of the PC it was built on are left out. The script stops if it still finds the user or computer name in the program. It works offline once the libraries are there.
 
 `Licences.txt` goes into the zip. `release\licences.ps1` collects it from the libraries that are really in the program.
 
-**Installer.** `release\netsonde.iss` is written for [Inno Setup](https://jrsoftware.org/isinfo.php) but has not been built or tried yet. If Inno Setup is installed, the script makes the installer as well. It installs for one user without administrator rights and keeps the scan history when uninstalling, unless told otherwise.
+**Installer.** `release\setup.ps1` makes it from the program and the licence texts. It is `netsonde.exe` itself with a package behind it, which `crates/setup` reads and `crates/app/src/setup_view.rs` shows, so there is no second program and nothing is downloaded. It installs for one person without administrator rights, or for everyone in Program Files, in which case Windows asks and an invisible copy does the work. The uninstaller is the installed program with `--uninstall`.
+
+| Words | What for |
+|---|---|
+| `--quiet` | Asks and shows nothing. Ends with 0, or 1 other errors, 2 Netsonde is open, 3 needs administrator rights, 4 a portable copy is in the folder, 5 not installed |
+| `--all` | For everyone on the PC. With `--quiet`, start it with administrator rights |
+| `--desktop` | Puts an icon on the desktop |
+| `--uninstall` | Of the installed program. Quietly, the scan history always stays |
+
+To try it without changing the PC, set `NETSONDE_SETUP_TRIAL` to a folder: everything goes in there, and the registry entry goes to `HKCU\Software\Netsonde-Trial`. A signature would come after the package and hide it, so signing needs a change to `Package::read` first.
 
 **Before publishing.** The files are not signed, so Windows SmartScreen warns people who download them. The licence question in [PLAN.md](../PLAN.md) has to be settled first.
 

@@ -40,12 +40,22 @@ pub enum Scripts { None, Standard, Weaknesses }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Speed { Gentle, Normal, Fast }
 
-/// How to scan. Everything here works without administrator rights.
+/// How to scan. Only the last two need administrator rights.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Options { pub ports: Ports, pub versions: bool, pub scripts: Scripts, pub speed: Speed }
+pub struct Options {
+    pub ports: Ports, pub versions: bool, pub scripts: Scripts, pub speed: Speed,
+    /// Works out the operating system from how a device answers.
+    pub system: bool,
+    /// Never completes a connection, so that fewer services take note of it.
+    pub half_open: bool,
+}
 
 impl Options {
     pub fn finds_only(&self) -> bool { self.ports == Ports::None }
+    /// Nmap has to send packets of its own for these, which Windows only lets administrators do.
+    pub fn needs_rights(&self) -> bool { !self.finds_only() && (self.system || self.half_open) }
+    /// Whether Netsonde may find the open ports itself. It completes connections and tries many at once.
+    pub fn ports_first(&self) -> bool { !self.finds_only() && !self.half_open && self.speed != Speed::Gentle }
 
     /// The form kept in the history file.
     pub fn encode(&self) -> String {
@@ -55,15 +65,18 @@ impl Options {
     fn rest(&self) -> String {
         let scripts = match self.scripts { Scripts::None => "none", Scripts::Standard => "standard", Scripts::Weaknesses => "weaknesses" };
         let speed = match self.speed { Speed::Gentle => "gentle", Speed::Normal => "normal", Speed::Fast => "fast" };
-        format!("{};{scripts};{speed}", if self.versions { "versions" } else { "ports" })
+        let rights = match (self.system, self.half_open) { (false, false) => "", (true, false) => ";system", (false, true) => ";half-open", (true, true) => ";system+half-open" };
+        format!("{};{scripts};{speed}{rights}", if self.versions { "versions" } else { "ports" })
     }
     pub fn decode(text: &str) -> Option<Self> {
+        let (text, (system, half_open)) = [(";system+half-open", (true, true)), (";system", (true, false)), (";half-open", (false, true))].into_iter().find_map(|(end, r)| Some((text.strip_suffix(end)?, r))).unwrap_or((text, (false, false)));
         let [ports, versions, scripts, speed] = text.split(';').collect::<Vec<_>>().try_into().ok()?;
         Some(Self {
             ports: match ports { "none" => Ports::None, "100" => Ports::Common100, "1000" => Ports::Common1000, "all" => Ports::All, l => Ports::parse(l.strip_prefix("list:")?).ok()? },
             versions: match versions { "versions" => true, "ports" => false, _ => return None },
             scripts: match scripts { "none" => Scripts::None, "standard" => Scripts::Standard, "weaknesses" => Scripts::Weaknesses, _ => return None },
             speed: match speed { "gentle" => Speed::Gentle, "normal" => Speed::Normal, "fast" => Speed::Fast, _ => return None },
+            system, half_open,
         })
     }
 }
@@ -94,7 +107,7 @@ impl Profile {
             Profile::Services => (Ports::Common1000, true),
             Profile::AllPorts => (Ports::All, true),
         };
-        Options { ports, versions, scripts: Scripts::None, speed: Speed::Fast }
+        Options { ports, versions, scripts: Scripts::None, speed: Speed::Fast, system: false, half_open: false }
     }
     pub fn named(label: &str) -> Option<Self> { Self::ALL.into_iter().find(|p| p.label() == label) }
 }
@@ -130,12 +143,13 @@ fn discovery(target: &Target) -> &'static [&'static str] {
 /// The options of the command. With `found`, nmap does not look for devices again.
 fn flags(plan: &Plan, found: bool) -> Vec<(Part, Vec<String>)> {
     let o = &plan.options;
-    // -sT: connect scan, which needs neither administrator rights nor Npcap.
-    let mut out: Vec<(Part, Vec<String>)> = vec![(Part::Method, vec![if o.finds_only() { "-sn" } else { "-sT" }.into()])];
+    // -sT: connect scan, which needs neither administrator rights nor Npcap. -sS needs both.
+    let mut out: Vec<(Part, Vec<String>)> = vec![(Part::Method, vec![if o.finds_only() { "-sn" } else if o.half_open { "-sS" } else { "-sT" }.into()])];
     let mut add = |part, words: &[&str]| if !words.is_empty() { out.push((part, words.iter().map(|w| w.to_string()).collect())) };
     if !o.finds_only() {
         match &o.ports { Ports::None | Ports::Common1000 => {} Ports::Common100 => add(Part::Ports, &["-F"]), Ports::All => add(Part::Ports, &["-p-"]), Ports::List(l) => add(Part::Ports, &["-p", l]) }
         if o.versions { add(Part::Versions, &["-sV"]) }
+        if o.system { add(Part::Versions, &["-O"]) }
         match o.scripts { Scripts::None => {} Scripts::Standard => add(Part::Scripts, &["-sC"]), Scripts::Weaknesses => add(Part::Scripts, &["--script", WEAKNESSES]) }
     }
     add(Part::Speed, &[match o.speed { Speed::Gentle => "-T2", Speed::Normal => "-T3", Speed::Fast => "-T4" }]);

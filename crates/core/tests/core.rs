@@ -208,10 +208,10 @@ fn at(started: i64, coverage: &str, hosts: Vec<Host>) -> Scan {
 #[test] fn options_give_the_right_command_and_survive_storage() {
     let command = |o: Options| display_command(&plan("10.0.0.0/24", o), false, false).replace(" -PS22,53,80,135,139,443,445,515,3389,8080,9100", "");
     assert_eq!(Profile::ALL.map(|p| command(p.options())), ["nmap -sn -T4 10.0.0.0/24", "nmap -sT -F -T4 10.0.0.0/24", "nmap -sT -sV -T4 10.0.0.0/24", "nmap -sT -p- -sV -T4 10.0.0.0/24"]);
-    let own = Options { ports: Ports::parse("22,80").unwrap(), versions: false, scripts: Scripts::Weaknesses, speed: Speed::Gentle };
+    let own = Options { ports: Ports::parse("22,80").unwrap(), versions: false, scripts: Scripts::Weaknesses, speed: Speed::Gentle, system: false, half_open: false };
     assert_eq!(command(own.clone()), "nmap -sT -p 22,80 --script \"vuln and not (external or dos)\" -T2 10.0.0.0/24");
     // Looking for devices leaves no room for anything about ports.
-    assert_eq!(command(Options { ports: Ports::None, versions: true, scripts: Scripts::Standard, speed: Speed::Normal }), "nmap -sn -T3 10.0.0.0/24");
+    assert_eq!(command(Options { ports: Ports::None, versions: true, scripts: Scripts::Standard, speed: Speed::Normal, system: false, half_open: false }), "nmap -sn -T3 10.0.0.0/24");
     for o in Profile::ALL.map(Profile::options).into_iter().chain([own]) { assert_eq!(Options::decode(&o.encode()), Some(o)) }
     for bad in ["", "100", "list:-iL;ports;none;fast", "100;ports;none;fast;x", "100;ports;evil;fast"] { assert_eq!(Options::decode(bad), None) }
 }

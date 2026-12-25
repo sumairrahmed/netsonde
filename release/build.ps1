@@ -1,4 +1,4 @@
-<# Builds what is handed out: the portable zip and, if Inno Setup is installed, the installer. Both go to release\out.
+<# Builds what is handed out: the portable zip and the installer. Both go to release\out.
    Run it from anywhere:  pwsh release\build.ps1 #>
 param([switch]$SkipBuild)
 $ErrorActionPreference = 'Stop'
@@ -44,12 +44,8 @@ Copy-Item "$PSScriptRoot\portable.txt" $stage
 Compress-Archive "$out\stage\Netsonde" "$out\$name-portable.zip" -Force
 Remove-Item "$out\stage" -Recurse -Force
 
-$iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe", "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe", "$env:ProgramFiles\Inno Setup 7\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
-if ($iscc) {
-    & $iscc /Q "/DVersion=$version" "/DProgram=$exe" "/DLicences=$out\Licences.txt" "/DOut=$out" "/DName=$name-setup" "$PSScriptRoot\netsonde.iss"
-    if ($LASTEXITCODE) { throw 'The installer could not be made' }
-} else { Write-Warning 'Inno Setup was not found, so no installer was made' }
+& "$PSScriptRoot\setup.ps1" -Program $exe -Licences "$out\Licences.txt" -To "$out\$name-setup.exe"
 
 # So that people can check their download.
-Get-ChildItem $out -File | Where-Object Name -like "$name*" | ForEach-Object { "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())  $($_.Name)" } | Set-Content "$out\SHA256SUMS.txt"
+Get-ChildItem $out -File | Where-Object Name -like "$name*" | ForEach-Object { "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())  $($_.Name)" } | Join-String -Separator "`n" -OutputSuffix "`n" | Set-Content "$out\SHA256SUMS.txt" -NoNewline
 Get-ChildItem $out -File | Select-Object Name, @{ n = 'MB'; e = { [math]::Round($_.Length / 1MB, 1) } } | Format-Table | Out-String | Write-Host

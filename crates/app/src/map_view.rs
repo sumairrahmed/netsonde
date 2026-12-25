@@ -114,7 +114,7 @@ impl Netsonde {
         let to = |x: f32, y: f32| (x * z + pan.0, y * z + pan.1);
         let shifted = |i: usize, x: f32, y: f32| { let m = self.map.moved.get(&self.net.rows[i].host.addr).copied().unwrap_or_default(); (x + m.0, y + m.1) };
         let top = root.map(|i| shifted(i, plan.root, ROOT_Y));
-        let leaves = top.map_or((plan.root, ROOT_Y), |p| (p.0, p.1 + TILE / 2.));
+        let leaves = top.map_or((plan.root, RAIL_Y), |p| (p.0, p.1 + TILE / 2.));
 
         let (mut wires, mut nodes): (Vec<Wire>, Vec<AnyElement>) = (vec![], vec![]);
         if let (Some(i), Some(p)) = (root, top) {
@@ -155,7 +155,7 @@ impl Netsonde {
         wires.sort_by_key(|w| (w.width > 2., w.color == HOT));
 
         let note = if list.is_empty() { "Only one device was found, so there is nothing to connect it to".to_string() }
-            else { format!("Grouped, not cabled: a scan sees every device one step from the router{}", if quiet { ". Dashed: on the network, but did not answer Nmap" } else { "" }) };
+            else { format!("Grouped, not cabled: a scan sees every device one step from the router{}", if quiet && self.live { ". Dashed: still being checked" } else if quiet { ". Dashed: on the network, but did not answer Nmap" } else { "" }) };
         let (area, view) = (self.map.area.clone(), cx.entity().downgrade());
         let ground = canvas(move |bounds, window, _| {
             let (o, s) = (place(bounds.origin), scale());

@@ -12,6 +12,7 @@ mod reports_view;
 mod scans_view;
 mod scripts_view;
 mod settings_view;
+mod setup_view;
 mod theme;
 mod view;
 
@@ -58,6 +59,14 @@ fn take_over(old: &Path, new: PathBuf) -> PathBuf {
 fn main() {
     // `--sample` shows a made-up network, `--sample=5000` a large one. `--view=map|services|changes|scans|scripts|reports|settings|new` picks the first view.
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // The invisible copy that runs nmap with administrator rights. It has no window and reads nothing else.
+    if args.first().is_some_and(|a| a == netsonde_engine::rights::FLAG) { if let Some(pipe) = args.get(1) { netsonde_engine::rights::serve(pipe) } return }
+    // The installer is this program with a package behind it, and the uninstaller is the installed one.
+    let wishes = netsonde_setup::Wishes::read(&args);
+    if let Some(task) = std::env::current_exe().ok().and_then(|p| netsonde_setup::task(&p, &wishes)) {
+        if wishes.quiet { std::process::exit(netsonde_setup::quietly(task, &wishes)) }
+        return setup_view::run(task, wishes);
+    }
     let sample = args.iter().find_map(|a| match a.as_str() {
         "--sample" => Some(22),
         _ => a.strip_prefix("--sample=")?.parse().ok().map(|n: usize| n.clamp(22, 100_000)),

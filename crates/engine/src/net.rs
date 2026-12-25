@@ -152,8 +152,9 @@ pub fn usable(target: &Target, net: &LocalNet) -> Vec<Ipv4Addr> {
 }
 
 /// Asks for the hardware address of every address in `all`. Devices have to answer that to be on the network at
-/// all, so this finds the ones whose firewall ignores everything else. `report` gets the share done and the number found.
-pub fn sweep(all: &[Ipv4Addr], net: &LocalNet, stop: &AtomicBool, report: impl Fn(f32, usize) + Sync) -> HashMap<Ipv4Addr, String> {
+/// all, so this finds the ones whose firewall ignores everything else. `report` gets the share done, the number found, and
+/// the one that was just found.
+pub fn sweep(all: &[Ipv4Addr], net: &LocalNet, stop: &AtomicBool, report: impl Fn(f32, usize, Option<(Ipv4Addr, &str)>) + Sync) -> HashMap<Ipv4Addr, String> {
     let (next, done, found) = (AtomicUsize::new(0), AtomicUsize::new(0), Mutex::new(HashMap::new()));
     // Each unanswered address takes Windows a few seconds, nearly all of it waiting.
     thread::scope(|s| for _ in 0..all.len().min(256) {
@@ -161,8 +162,8 @@ pub fn sweep(all: &[Ipv4Addr], net: &LocalNet, stop: &AtomicBool, report: impl F
             let Some(&addr) = all.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
             let mac = if addr == net.addr { Some(net.mac.clone()) } else { resolve(addr, net.interface) };
             let mut list = found.lock().unwrap();
-            if let Some(mac) = mac { list.insert(addr, mac); }
-            report((done.fetch_add(1, Ordering::Relaxed) + 1) as f32 / all.len() as f32, list.len());
+            if let Some(mac) = &mac { list.insert(addr, mac.clone()); }
+            report((done.fetch_add(1, Ordering::Relaxed) + 1) as f32 / all.len() as f32, list.len(), mac.as_deref().map(|m| (addr, m)));
         });
     });
     found.into_inner().unwrap()

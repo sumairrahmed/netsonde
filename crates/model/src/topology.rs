@@ -112,7 +112,7 @@ pub fn layout(branches: &[Branch], view: (f32, f32)) -> Layout {
     let longest = sizes.iter().copied().max().unwrap_or(0).max(1);
     let size = |rows: usize| {
         let columns: usize = sizes.iter().map(|n| n.div_ceil(rows)).sum();
-        (columns.max(1) as f32 * COLUMN + sizes.len().saturating_sub(1) as f32 * GAP + LAST, FIRST_Y + (longest.min(rows) - 1) as f32 * ROW + TILE / 2. + 12.)
+        (columns.max(1) as f32 * (COLUMN + GAP) - GAP + LAST, FIRST_Y + (longest.min(rows) - 1) as f32 * ROW + TILE / 2. + 12.)
     };
     let fit = |rows: usize| { let (w, h) = size(rows); (view.0 / w).min(view.1 / h) };
     let rows = (2..=12.min(longest).max(2)).max_by(|&a, &b| fit(a).total_cmp(&fit(b))).unwrap_or(2);
@@ -123,9 +123,8 @@ pub fn layout(branches: &[Branch], view: (f32, f32)) -> Layout {
         for c in 0..n.div_ceil(rows) {
             s.trunks.push(x);
             for r in 0..rows.min(n - c * rows) { s.nodes.push((x + ARM, FIRST_Y + r as f32 * ROW, c)) }
-            x += COLUMN;
+            x += COLUMN + GAP;
         }
-        x += GAP;
         s
     }).collect();
     Layout { width, height, root: width / 2., spots }

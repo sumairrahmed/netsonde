@@ -8,6 +8,7 @@ publish.workspace = true
 netsonde-core.workspace = true
 netsonde-engine.workspace = true
 netsonde-model.workspace = true
+netsonde-setup.workspace = true
 netsonde-store.workspace = true
 gpui-kit.workspace = true
 raw-window-handle = "0.6"

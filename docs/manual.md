@@ -16,6 +16,16 @@ Click the name at the top left. The list holds this PC, the networks Windows is 
 
 **Scan only networks you are allowed to scan.** Netsonde asks for confirmation before it opens public addresses for the first time.
 
+## Installing
+
+Start the setup file. **Only for me** needs no administrator rights and lets you choose the folder. **For everyone on this PC** puts Netsonde in Program Files, and Windows asks for permission. Netsonde then is in the Start menu, and on the desktop if you want. Nothing is downloaded. If Nmap is missing, the last page leads to nmap.org.
+
+A newer setup file updates the Netsonde that is there; close Netsonde first. The scan history stays.
+
+To uninstall, use Settings, Apps in Windows. The scan history stays there too, unless you tick that it should be deleted. Netsonde only deletes files it installed itself.
+
+As long as the files are not signed, Windows may warn that it does not know the publisher.
+
 ## Portable version
 
 The portable zip holds a folder that can be put anywhere, also on a USB stick. Start `netsonde.exe` in it. Everything Netsonde keeps goes into the folder `data` beside it, as long as `portable.txt` is there; apart from reports you save, and files in Windows' temporary folder that are deleted after each scan. Unpack the whole zip first: started from inside it, the program does not see `portable.txt` and uses the normal folder in your Windows profile. Do not put the folder into Program Files, where it may not write.
@@ -36,7 +46,19 @@ Addresses left out are remembered for that target. Every later scan of it leaves
 | Known weaknesses | `--script "vuln and not (external or dos)"`: without the scripts that send results to outside services or try to crash a device |
 | Gentle, Normal, Fast | `-T2`, `-T3`, `-T4` |
 
-What scripts report is shown with the port in a device's details. Operating system detection and half-open scans need administrator rights and are not available yet. When a scan covers more than one connected network, or adds addresses elsewhere, Nmap looks for the devices everywhere, which finds fewer of them than Netsonde's own search below.
+What scripts report is shown with the port in a device's details. Recognising the operating system and half-open scans need administrator rights and Npcap; see below. When a scan covers more than one connected network, or adds addresses elsewhere, Nmap looks for the devices everywhere, which finds fewer of them than Netsonde's own search below.
+
+## Scans with administrator rights
+
+**Operating system** (`-O`) and **Half-open** (`-sS`) let Nmap send packets of its own. Windows allows that only with administrator rights, and Nmap needs the Npcap driver for it, which its installer includes. Without Npcap, both stay greyed out.
+
+When such a scan starts, Windows asks for permission, once for each scan. If you say no, nothing is scanned. Only Nmap gets the rights: the window stays a normal program, and a second, invisible copy of Netsonde starts Nmap and ends with the scan. That copy
+
+- takes what to scan, never a command, and checks every value again;
+- runs only an Nmap in Program Files, because any program could change one elsewhere;
+- keeps Nmap from using scripts and data files from your profile, for the same reason.
+
+Windows shows the publisher as unknown, because Netsonde is not signed yet. A half-open scan leaves finding ports to Nmap, since Netsonde's own fast way completes connections.
 
 ## How devices are found
 
@@ -58,6 +80,12 @@ Windows tries a closed port three times before it says so, which takes 2 seconds
 - **Settings, Scanning, Find open ports the fast way** turns it off.
 
 Finding out what runs behind a port still takes Nmap up to 20 seconds or more, because some services answer late.
+
+## While a scan runs
+
+Devices appear in the list and on the map as they are found, then their open ports, and at the end what runs behind them. "Checking" means that the ports of a device are still being tried. Nothing is called new, closed or gone before the end, because what is missing may only not have been found yet. If the network was scanned before, **Show last results** goes back to those while the scan goes on. Reports, scripts and Changes always use the last scan that is complete.
+
+You can open another network meanwhile. The bar at the bottom says which one is being scanned and leads back to it. Results are saved with the network they belong to. One scan runs at a time, and closing the window stops it. If a scan is cancelled, nothing of it is kept.
 
 ## What a device is
 

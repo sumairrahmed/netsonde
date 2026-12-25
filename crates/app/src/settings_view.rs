@@ -192,7 +192,7 @@ impl Netsonde {
     }
 
     /// Asks nmap about itself, away from the window's thread.
-    fn ask_nmap(&mut self, cx: &mut Context<Self>) {
+    pub fn ask_nmap(&mut self, cx: &mut Context<Self>) {
         let Some(nmap) = self.nmap() else { self.prefs.nmap = None; return };
         let work = cx.background_executor().spawn(async move { let about = about_nmap(&nmap); (nmap, about) });
         cx.spawn(async move |this, cx| {
@@ -344,6 +344,21 @@ impl Netsonde {
             .child(match error { Some(e) => note(e.clone()).text_color(c(HOT)), None => note(about) })
     }
 
+    pub fn prefs_know_nmap(&self) -> bool { self.prefs.nmap.is_some() }
+
+    /// Why scans that need administrator rights cannot run here, if they cannot.
+    pub fn no_rights(&self) -> Option<&'static str> {
+        if self.sample { return None }
+        let Some(nmap) = self.nmap() else { return Some("Needs Nmap") };
+        match &self.prefs.nmap {
+            Some((_, Ok((_, Driver::Works)))) if !netsonde_engine::rights::trusts(&nmap) => Some("Needs an Nmap in Program Files"),
+            Some((_, Ok((_, Driver::Works)))) => None,
+            Some((_, Ok(_))) => Some("Needs Npcap, which comes with Nmap's installer"),
+            Some(_) => Some("This Nmap does not start"),
+            None => Some("Asking Nmap what it can do"),
+        }
+    }
+
     fn nmap_settings(&self, cx: &mut Context<Self>) -> Div {
         let nmap = self.nmap();
         let folder = nmap.as_ref().and_then(|p| p.parent()).map(|p| p.display().to_string());
@@ -356,7 +371,8 @@ impl Netsonde {
             None => "Asking it for its version".into(),
         };
         let lost = self.settings.nmap.as_ref().is_some_and(|p| !p.is_file());
-        let rights = match driver { Some(Driver::Works) => "Needs administrator rights, which Netsonde cannot ask for yet", _ => "Needs Npcap and administrator rights" };
+        let rights = match driver { Some(Driver::Works) if self.no_rights().is_none() => "Windows asks for administrator rights", Some(Driver::Works) => "Needs an Nmap in Program Files", _ => "Needs Npcap, and then administrator rights" };
+        let can = self.no_rights().is_none();
         let works = |name: &'static str, why: &'static str, yes: bool| div().py(px(9.)).flex().gap_3().border_b_1().border_color(c(RAISED)).child(icon(if yes { "check" } else { "x" }, 18., if yes { LIME } else { DIM }))
             .child(div().flex_1().min_w_0().child(name).child(div().text_color(c(SOFT)).child(why)));
         let broken = match driver {
@@ -373,10 +389,10 @@ impl Netsonde {
                 .when(self.settings.nmap.is_some(), |d| d.child(div().mt_3().flex().child(button("nmap-usual", "Find it by itself").on_click(cx.listener(|this, _, _, cx| { this.prefs.nmap_error = None; this.set(cx, |s| s.nmap = None) }))))))
             .when(matches!(about, Some(Ok(_))), |d| d.child(div().child(div().font_weight(FontWeight::MEDIUM).child("What works on this PC"))
                 .child(works("Open ports", "With full connections", true)).child(works("Services and versions", "What runs behind a port", true)).child(works("Scripts and ready checks", "Those that use TCP", true))
-                .child(works("Operating systems", rights, false)).child(works("UDP and half-open scans", rights, false))))
+                .child(works("Operating systems", rights, can)).child(works("Half-open scans", rights, can)).child(works("UDP scans", "Not built yet", false))))
             .when(nmap.is_none() || broken.is_some(), |d| d.child(div().p_3().flex().gap_3().rounded(px(8.)).bg(c(SELECTED)).child(icon("triangle-alert", 18., if driver == Some(Driver::Missing) { SOFT } else { HOT }))
                 .child(div().flex_1().min_w_0().child(broken.unwrap_or("Netsonde needs Nmap to scan. It is free, and has an installer for Windows."))
-                    .when(broken.is_some(), |d| d.child(div().mt_2().text_color(c(SOFT)).child("Netsonde cannot ask for administrator rights yet, so for now it scans the same way without Npcap.")))
+                    .when(broken.is_some(), |d| d.child(div().mt_2().text_color(c(SOFT)).child("Everything else works without it. Only recognising operating systems and half-open scans need it.")))
                     .child(div().mt_2().flex().child(text_button("nmap-site", "Open nmap.org in the browser").underline().child("Open nmap.org").on_click(cx.listener(|_, _, _, cx| cx.open_url("https://nmap.org/download.html"))))))))
     }
 
