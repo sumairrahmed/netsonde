@@ -91,7 +91,7 @@ You can open another network meanwhile. The bar at the bottom says which one is 
 
 Every scan also tries to find out what each device is. The details panel shows the vendor, maker, model, system and what the device offers, and "Told by" says where that came from. Results that are only likely say "probably".
 
-**Hostname** is what a device is called on the network. It is shown on a line of its own, because the name in the list can be a friendlier one, such as "Living room TV". Search finds both, and reports have a column for it. Many phones only say "Android", and some devices give no name at all.
+**Hostname** is what a device is called on the network. The tables under Devices show it first, with the model or a friendlier name such as "Living room TV" below it. A device without a hostname is shown by its name or model, and a name you gave always comes first. Search finds both, and reports have a column for it. Many phones only say "Android", and some devices give no name at all.
 
 | Source | What it can tell |
 |---|---|

@@ -99,6 +99,18 @@ impl Host {
     }
     pub fn is_this_pc(&self) -> bool { self.this_pc || self.addr == IpAddr::from([127, 0, 0, 1]) }
     pub fn display_name(&self) -> String { self.given.clone().unwrap_or_else(|| self.usual_name()) }
+    /// The name in tables: the one the person gave, else what the network calls it, else its own name or model.
+    pub fn table_name(&self) -> String {
+        let model = || self.model.clone().filter(|_| self.name.is_none() && !self.is_this_pc());
+        self.given.clone().or_else(|| self.hostname.clone()).or_else(model).unwrap_or_else(|| self.usual_name())
+    }
+    /// What goes with it, unless it says so already.
+    pub fn table_extra(&self) -> Option<String> {
+        let name = self.table_name();
+        let new = |t: &String| !name.to_lowercase().contains(&t.to_lowercase());
+        if self.is_this_pc() { return Some("this PC".to_string()).filter(new) }
+        self.model.clone().filter(new).or_else(|| self.name.clone().filter(new)).or_else(|| self.private().then(|| "private".into()))
+    }
     /// What it is called when the person gave it no name.
     pub fn usual_name(&self) -> String {
         if self.is_this_pc() { return "This PC".into(); }

@@ -260,3 +260,22 @@ fn at(started: i64, coverage: &str, hosts: Vec<Host>) -> Scan {
     assert_eq!(h.ports[0].scripts, [("http-title".to_string(), "Hello\n  there [1m".to_string())]);
     assert_eq!(h.scripts, [("smb".to_string(), "signing off".to_string())]);
 }
+
+#[test]
+fn tables_show_the_hostname_first() {
+    let mut h = Host { name: Some("Living room TV".into()), hostname: Some("tv-1.lan".into()), model: Some("X90".into()), ..Host::new([10, 0, 0, 9].into()) };
+    let shown = |h: &Host| (h.table_name(), h.table_extra());
+    assert_eq!(shown(&h), ("tv-1.lan".into(), Some("X90".into())));
+    h.model = None;
+    assert_eq!(shown(&h), ("tv-1.lan".into(), Some("Living room TV".into())));
+    h.hostname = None;
+    assert_eq!(shown(&h), ("Living room TV".into(), None));
+    (h.name, h.model) = (None, Some("X90".into()));
+    assert_eq!(shown(&h), ("X90".into(), None));
+    h.model = None;
+    assert_eq!(shown(&h), ("Unknown device".into(), None));
+    (h.hostname, h.given) = (Some("tv-1.lan".into()), Some("Lobby".into()));
+    assert_eq!(h.table_name(), "Lobby");
+    let pc = Host { this_pc: true, hostname: Some("DESK-1".into()), model: Some("Precision".into()), ..Host::new([10, 0, 0, 2].into()) };
+    assert_eq!(shown(&pc), ("DESK-1".into(), Some("this PC".into())));
+}

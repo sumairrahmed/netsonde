@@ -614,15 +614,15 @@ impl Netsonde {
         while ports.len() > 1 && ports.iter().map(|s| s.port.to_string().len() * 8 + 12).sum::<usize>() + if r.sockets.len() > ports.len() { 50 } else { 0 } > 222 { ports.pop(); }
         ports.sort_by_key(|s| s.port);
         let more = r.sockets.len() - ports.len();
-        div().id(("row", i)).role(Role::Row).aria_label(format!("{}, {}, {}", r.host.display_name(), addr, r.note())).aria_selected(on).tab_index(0)
+        div().id(("row", i)).role(Role::Row).aria_label(format!("{}, {}, {}", r.host.table_name(), addr, r.note())).aria_selected(on).tab_index(0)
             .h(px(49.)).w_full().pr_4().flex().items_center().border_b_1().border_color(c(LINE)).cursor_pointer()
             .when(on, |d| d.bg(c(SELECTED))).when(!on, |d| d.hover(|s| s.bg(c(PANEL)))).focus_visible(|s| s.bg(c(RAISED)))
             .on_click(cx.listener(move |this, _, _, cx| this.select(addr, cx)))
-            .child(checkbox(("pick", i), format!("Select {}", r.host.display_name()), picked).w(px(44.)).h_full().flex_none().justify_center()
+            .child(checkbox(("pick", i), format!("Select {}", r.host.table_name()), picked).w(px(44.)).h_full().flex_none().justify_center()
                 .on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); if !this.picked.remove(&addr) { this.picked.insert(addr); } cx.notify() })))
             .child(div().flex_1().min_w_0().flex().items_center()
                 .child(div().w(relative(0.27)).flex_none().pr_3().flex().items_center().gap_3().child(icon(kind_icon(r.host.kind), 20., if hot { HOT } else { SOFT }))
-                    .child(div().min_w_0().child(div().truncate().font_weight(FontWeight::MEDIUM).child(r.host.display_name())).child(div().text_size(px(13.)).line_height(px(16.)).text_color(c(SOFT)).truncate().child(match (&r.host.model, r.host.private()) { (Some(m), _) if !r.host.display_name().contains(m.as_str()) => format!("{addr}, {m}"), (_, true) => format!("{addr}, private"), _ => addr.to_string() }))))
+                    .child(div().min_w_0().child(div().truncate().font_weight(FontWeight::MEDIUM).child(r.host.table_name())).child(div().text_size(px(13.)).line_height(px(16.)).text_color(c(SOFT)).truncate().child(match r.host.table_extra() { Some(e) => format!("{addr}, {e}"), None => addr.to_string() }))))
                 .child(div().w(relative(0.20)).flex_none().pr_3().truncate().text_color(c(SOFT)).child(r.host.os.clone().unwrap_or("Not identified".into())))
                 .child(div().w(relative(0.27)).flex_none().pr_2().flex().gap_3().overflow_hidden().whitespace_nowrap()
                     .children(ports.into_iter().map(|s| div().text_color(c(match s.state { SocketState::Open => TEXT, SocketState::New => HOT, SocketState::Closed => DIM })).when(s.state == SocketState::Closed, |d| d.line_through()).child(s.port.to_string())))
@@ -649,10 +649,10 @@ impl Netsonde {
         let i = self.shown[n];
         let r = &self.net.rows[i];
         let (addr, on) = (r.host.addr, self.selected == Some(r.host.addr));
-        div().id(("service", i)).role(Role::Row).aria_label(r.host.display_name()).aria_selected(on).tab_index(0).h(px(33.)).w_full().pr_4().flex().items_center().border_b_1().border_color(c(LINE)).cursor_pointer()
+        div().id(("service", i)).role(Role::Row).aria_label(r.host.table_name()).aria_selected(on).tab_index(0).h(px(33.)).w_full().pr_4().flex().items_center().border_b_1().border_color(c(LINE)).cursor_pointer()
             .when(on, |d| d.bg(c(SELECTED))).when(!on, |d| d.hover(|s| s.bg(c(PANEL)))).focus_visible(|s| s.bg(c(RAISED)))
             .on_click(cx.listener(move |this, _, _, cx| this.select(addr, cx)))
-            .child(div().w(px(174.)).flex_none().pl_2().pr_2().flex().items_center().gap_3().child(icon(kind_icon(r.host.kind), 18., if r.hot() { HOT } else { SOFT })).child(div().min_w_0().truncate().child(r.host.display_name())))
+            .child(div().w(px(174.)).flex_none().pl_2().pr_2().flex().items_center().gap_3().child(icon(kind_icon(r.host.kind), 18., if r.hot() { HOT } else { SOFT })).child(div().min_w_0().truncate().child(r.host.table_name())))
             .children(ports.iter().map(|&p| {
                 let cell = div().flex_1().min_w_0().h_full().mx(px(1.)).flex().items_center().justify_center().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD);
                 match r.sockets.iter().find(|s| s.port == p).map(|s| s.state) {
