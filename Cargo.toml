@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0-alpha.1"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+netsonde-core = { path = "crates/core" }
+netsonde-engine = { path = "crates/engine" }
+netsonde-model = { path = "crates/model" }
+netsonde-store = { path = "crates/store" }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+quick-xml = "0.41"
+rusqlite = { version = "0.43", features = ["bundled"] }
+gpui-kit = "=1.1.0"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+panic = "abort"

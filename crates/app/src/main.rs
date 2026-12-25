@@ -1,0 +1,127 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+//! Netsonde: a native window for Nmap. It scans this computer and the networks you choose.
+mod changes_view;
+mod frame;
+mod icons;
+mod label_view;
+mod map_view;
+mod networks;
+mod new_scan_view;
+mod picker;
+mod reports_view;
+mod scans_view;
+mod scripts_view;
+mod settings_view;
+mod theme;
+mod view;
+
+use gpui_kit::*;
+use netsonde_store::Store;
+use std::path::{Path, PathBuf};
+use view::{Netsonde, View};
+
+/// A file of this name beside the program makes it portable: it then keeps everything in a folder next to itself.
+const PORTABLE: &str = "portable.txt";
+
+/// The folder that a portable copy keeps its data in.
+fn portable(program: &Path) -> Option<PathBuf> {
+    let home = program.parent()?;
+    home.join(PORTABLE).is_file().then(|| home.join("data"))
+}
+
+/// `%LOCALAPPDATA%\Netsonde\netsonde.db`, or the same in the folder in NETSONDE_DATA, or beside a portable copy.
+fn data_file() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("NETSONDE_DATA").map(PathBuf::from) {
+        std::fs::create_dir_all(&dir).ok()?;
+        return Some(take_over(&dir.join("sonde.db"), dir.join("netsonde.db")));
+    }
+    if let Some(dir) = std::env::current_exe().ok().and_then(|p| portable(&p)) {
+        // Never falls back to the other places: whoever carries a copy around does not expect it to leave traces.
+        std::fs::create_dir_all(&dir).ok()?;
+        return Some(dir.join("netsonde.db"));
+    }
+    let base = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+    std::fs::create_dir_all(base.join("Netsonde")).ok()?;
+    let file = take_over(&base.join("Sonde").join("sonde.db"), base.join("Netsonde").join("netsonde.db"));
+    // Only goes if nothing else is in it.
+    let _ = std::fs::remove_dir(base.join("Sonde"));
+    Some(file)
+}
+
+/// The program was called Sonde before, and its history moves along. As long as the old one is open, or did not finish
+/// writing, its file is used where it is.
+fn take_over(old: &Path, new: PathBuf) -> PathBuf {
+    let busy = ["-journal", "-wal"].iter().any(|end| { let mut p = old.as_os_str().to_owned(); p.push(end); Path::new(&p).exists() });
+    if new.exists() || !old.exists() || (!busy && std::fs::rename(old, &new).is_ok()) { new } else { old.into() }
+}
+
+fn main() {
+    // `--sample` shows a made-up network, `--sample=5000` a large one. `--view=map|services|changes|scans|scripts|reports|settings|new` picks the first view.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let sample = args.iter().find_map(|a| match a.as_str() {
+        "--sample" => Some(22),
+        _ => a.strip_prefix("--sample=")?.parse().ok().map(|n: usize| n.clamp(22, 100_000)),
+    });
+    let first_view = match args.iter().find_map(|a| a.strip_prefix("--view=")) {
+        Some("map") => View::Map,
+        Some("services") => View::Services,
+        Some("changes") => View::Changes,
+        Some("scans") => View::Scans,
+        Some("scripts") => View::Scripts,
+        Some("reports") => View::Reports,
+        Some("settings") => View::Settings,
+        Some("new") => View::New,
+        _ => View::List,
+    };
+    gpui_kit::application().with_assets(icons::Source).run(move |cx| {
+        gpui_kit::init(cx);
+        theme::apply(cx);
+        cx.on_window_closed(|cx, _| if cx.windows().is_empty() { cx.quit() }).detach();
+        let options = WindowOptions {
+            titlebar: Some(TitlebarOptions { title: Some("Netsonde".into()), appears_transparent: true, ..Default::default() }),
+            window_bounds: Some(WindowBounds::centered(None, size(px(1440.), px(900.)), cx)),
+            window_min_size: Some(size(px(1080.), px(640.))),
+            ..Default::default()
+        };
+        gpui_kit::open_window(options, cx, move |window, cx| {
+            frame::hide_border(window);
+            let store = if sample.is_some() { None } else { data_file().and_then(|f| Store::open(&f).ok()) };
+            cx.new(|cx| Netsonde::new(store, sample, first_view, window, cx))
+        }).detach_and_log_err(cx);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PORTABLE, Store, portable, take_over};
+
+    #[test] fn a_portable_copy_keeps_its_data_beside_itself() {
+        let dir = std::env::temp_dir().join(format!("netsonde-portable-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("netsonde.exe");
+        assert_eq!(portable(&program), None);
+        std::fs::write(dir.join(PORTABLE), "").unwrap();
+        assert_eq!(portable(&program), Some(dir.join("data")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test] fn history_of_the_old_name_moves_along() {
+        let dir = std::env::temp_dir().join(format!("netsonde-move-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (old, new) = (dir.join("sonde.db"), dir.join("netsonde.db"));
+        assert_eq!(take_over(&old, new.clone()), new, "nothing there yet");
+        let store = Store::open(&old).unwrap();
+        store.set_setting("size", Some("110")).unwrap();
+        assert_eq!(take_over(&old, new.clone()), old, "the old program is still open");
+        drop(store);
+        std::fs::write(dir.join("sonde.db-journal"), "x").unwrap();
+        assert_eq!(take_over(&old, new.clone()), old, "it did not finish writing");
+        std::fs::remove_file(dir.join("sonde.db-journal")).unwrap();
+        assert_eq!(take_over(&old, new.clone()), new);
+        assert!(!old.exists() && Store::open(&new).unwrap().settings().unwrap()["size"] == "110");
+        // What is there already is never replaced.
+        std::fs::write(&old, "other").unwrap();
+        assert_eq!((take_over(&old, new.clone()), old.exists()), (new, true));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

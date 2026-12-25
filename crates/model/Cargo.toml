@@ -1,0 +1,9 @@
+[package]
+name = "netsonde-model"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+netsonde-core.workspace = true
+chrono.workspace = true

@@ -1,0 +1,9 @@
+This file makes Netsonde portable. As long as it is beside netsonde.exe, scan history, names,
+notes and settings are kept in the folder "data" next to it.
+
+Unpack the whole zip first. Started from inside the zip, Netsonde does not see this file.
+
+To move Netsonde to another PC, take the whole folder along.
+Nmap has to be installed on each PC: https://nmap.org/download.html
+
+The history is not encrypted. Anyone who gets this folder can read which devices are on your networks.
