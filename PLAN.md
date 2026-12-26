@@ -217,6 +217,7 @@ Each one ends in something that runs.
 | | *Live results, 2026-12-25* | *Done: devices and ports shown while a scan runs, other networks can be opened meanwhile. With administrator rights, services appear only at the end. Not part of it: several scans at once with a job list, scheduled scans, asking before the window is closed during a scan* |
 | | *Installer, 2026-12-25* | *Done: a setup window in Netsonde's own style, 22.6 MB, for one person or for everyone, with updating, uninstalling and a silent mode. Not signed* |
 | | *Updates, 2026-12-26* | *Done: looks for a newer release on GitHub, downloads it when asked, checks its checksum, updates and opens again. Tested with a made-up release. The first update from GitHub itself is the one to alpha.3* |
+| | *More devices found, 2026-12-26* | *Done: the questions that find devices are spread out, because Wi-Fi dropped many of them when all were sent at once; the search goes on while new devices turn up, and late ones have their ports checked. On one home network 13 devices instead of 7, in 22 seconds instead of 12* |
 | M1 | Core: builder, parser, runner, cancel, storage | Tests pass on real, truncated and malformed XML |
 | M2 | Main UI: scan bar, live host list, port table, details | A full scan can be done without the command line |
 | M3 | Design pass: theme, icons, empty states, palette | Screens agreed in both themes |

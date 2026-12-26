@@ -9,7 +9,7 @@ pub use net::{LocalNet, local_networks, sweepable};
 
 use netsonde_core::{use_vendors, Checked, Coverage, Neighbor, Role, Plan, Scan, Script, Request, ScriptRun, parse_xml, read_script_list, tidy_command, without_command};
 use std::{
-    collections::HashMap, env, fs,
+    collections::{BTreeSet, HashMap}, env, fs,
     io::{BufRead, BufReader, Read},
     net::{IpAddr, Ipv4Addr},
     path::{Path, PathBuf},
@@ -183,8 +183,9 @@ fn capital(t: &str) -> String { let mut c = t.chars(); c.next().map(|f| f.to_upp
 
 /// Networks this computer is not on are searched for devices by trying ports, which takes long on large ones.
 const FAR: u64 = 1024;
-/// How often a quick scan looks again for devices that did not answer at first, before it calls them absent.
-const MORE_ROUNDS: u64 = 2;
+/// How often a quick scan looks again for devices that did not answer at first, before it calls them absent. It goes on
+/// as long as that finds more, up to the second number.
+const MORE_ROUNDS: (u64, u64) = (2, 6);
 
 impl Job {
     fn nmap(&self, xml: &Path) -> Result<Finished, String> {
@@ -231,8 +232,8 @@ impl Job {
         // Windows forgets addresses on large networks, so its table is read again and again while nmap runs.
         let age = || begun.elapsed().as_millis().min(u32::MAX as u128 / 2) as u32 + 1000;
         let (mut looked, mut shown) = (begun, false);
-        // How often the search for missing devices went all the way round.
-        let swept = AtomicU64::new(0);
+        // Whether looking again for missing devices found no more.
+        let settled = AtomicBool::new(false);
         let mut checked: Option<Checked> = None;
         let mut names = ask::Names::default();
         let (seen, over) = (Mutex::new(seen), AtomicBool::new(false));
@@ -250,14 +251,15 @@ impl Job {
         if self.ask && !target.is_this_pc() { let _ = self.process.tx.send(Event::Line("Netsonde also asks the devices what they are, apart from Nmap: mDNS, UPnP, NetBIOS, LLMNR, a ping and the title of web pages".into())); }
         let (xml, last_error) = thread::scope(|s| {
         // Keeps looking for the devices still missing, so that one waking up late is not reported as gone.
-        if let Some((net, all)) = &sweep { s.spawn(|| while !over.load(Ordering::SeqCst) {
+        if let Some((net, all)) = &sweep { s.spawn(|| { let mut round = 0; while !over.load(Ordering::SeqCst) {
             let missing = missing(all, &seen.lock().unwrap());
             let late = net::sweep(&missing, net, &over, |_, _, new| if let Some((a, mac)) = new { live.saw(a, mac) });
+            round += 1;
+            if round >= MORE_ROUNDS.1 || (round >= MORE_ROUNDS.0 && late.is_empty()) { settled.store(true, Ordering::SeqCst) }
             seen.lock().unwrap().extend(late);
-            swept.fetch_add(1, Ordering::SeqCst);
             // Not at once again: a phone that sleeps now may be awake in a moment.
             for _ in 0..if quick.is_some() { 15 } else { 50 } { if over.load(Ordering::SeqCst) { break } thread::sleep(Duration::from_millis(100)) }
-        }); }
+        } }); }
         // At the same time as nmap, so that it takes no longer. Those that turn up later are asked then.
         if self.ask && sweep.is_some() { s.spawn(|| while !over.load(Ordering::SeqCst) {
             let now: Vec<Ipv4Addr> = seen.lock().unwrap().keys().copied().collect();
@@ -267,9 +269,11 @@ impl Job {
         let result = (|| {
         let request = match &quick {
             Some((pace, wanted)) => {
-                let c = self.find_ports(*pace, wanted, began, sweep.is_none(), live, &mut names, || {
-                    let whole_round = sweep.is_none() || swept.load(Ordering::SeqCst) >= MORE_ROUNDS;
-                    (seen.lock().unwrap().keys().copied().collect(), whole_round)
+                let c = Checked { began, ports: Coverage::of(wanted), devices: Default::default() };
+                let c = self.find_ports(*pace, wanted, c, sweep.is_none(), live, &mut names, || {
+                    // Asked first, so that what the last round found is in the list.
+                    let done = sweep.is_none() || settled.load(Ordering::SeqCst);
+                    (seen.lock().unwrap().keys().copied().collect(), done)
                 });
                 let busy: Vec<Ipv4Addr> = c.devices.iter().filter(|d| !d.1.is_empty()).map(|d| *d.0).collect();
                 let list = if busy.is_empty() { c.devices.keys().copied().collect() } else { busy };
@@ -290,6 +294,14 @@ impl Job {
                 Request { plan: self.plan.clone(), devices: found, ports: None }
             }
         };
+        // Those that turned up while nmap was busy have their ports looked at too.
+        let mut look_late = |checked: &mut Option<Checked>| -> Vec<Ipv4Addr> {
+            let (Some((pace, wanted)), Some(c)) = (&quick, checked.as_mut()) else { return vec![] };
+            if sweep.is_none() || self.process.cancelled.load(Ordering::SeqCst) { return vec![] }
+            let had: Vec<Ipv4Addr> = c.devices.keys().copied().collect();
+            *c = self.find_ports(*pace, wanted, c.clone(), false, live, &mut names, || (seen.lock().unwrap().keys().copied().collect(), true));
+            c.devices.iter().filter(|d| !d.1.is_empty() && !had.contains(d.0)).map(|d| *d.0).collect()
+        };
         let ports_told = checked.is_some();
         let mut line = |line: String| {
             if !target.is_this_pc() && looked.elapsed().as_secs() >= 1 { seen.lock().unwrap().extend(net::seen(target, age())); looked = Instant::now() }
@@ -301,6 +313,8 @@ impl Job {
         if let Some(rights) = rights {
             let mut last = String::new();
             let xml = rights.run(&request, &self.process.cancelled, &mut |t| match t { rights::Told::Line(l) => line(l), rights::Told::Command(c) => command(c), rights::Told::Error(e) => { last = e.clone(); let _ = self.process.tx.send(Event::Line(e)); } })?;
+            // Windows would have to ask for the rights again, so nmap does not look at these.
+            look_late(&mut checked);
             return Ok((Ok(xml), last));
         }
         let (out, errors) = self.process.spawn(request.args(xml))?;
@@ -311,7 +325,21 @@ impl Job {
         let last = errors.join().unwrap_or_default();
         // Both pipes are closed, so the process has ended or is about to.
         self.process.wait();
-        Ok::<_, String>((fs::read(xml).map_err(|e| e.to_string()), last))
+        let mut result = fs::read(xml).map_err(|e| e.to_string());
+        let late = look_late(&mut checked);
+        if !late.is_empty() && let (Ok(first), Some(c)) = (&mut result, &checked) {
+            let ports = Coverage::of(&late.iter().flat_map(|a| c.devices[a].iter().copied()).collect::<BTreeSet<u16>>().into_iter().collect::<Vec<_>>());
+            // Without this, their open ports are listed all the same.
+            let _ = with_file(|xml| {
+                let (out, errors) = self.process.spawn(Request { plan: self.plan.clone(), devices: late, ports: Some(ports) }.args(xml))?;
+                each_line(out, &mut line);
+                let _ = errors.join();
+                self.process.wait();
+                add_devices(first, &fs::read(xml).map_err(|e| e.to_string())?);
+                Ok::<_, String>(())
+            });
+        }
+        Ok::<_, String>((result, last))
         })();
         over.store(true, Ordering::SeqCst);
         result
@@ -350,11 +378,12 @@ impl Job {
 
     /// Tries the ports of every device found so far, and again of those that turn up meanwhile. `found` gives them, and
     /// whether the search for more has been all the way round.
-    fn find_ports(&self, pace: ports::Pace, wanted: &[u16], began: i64, far: bool, live: &live::Live, names: &mut ask::Names, found: impl Fn() -> (Vec<Ipv4Addr>, bool)) -> Checked {
+    fn find_ports(&self, pace: ports::Pace, wanted: &[u16], mut c: Checked, far: bool, live: &live::Live, names: &mut ask::Names, found: impl Fn() -> (Vec<Ipv4Addr>, bool)) -> Checked {
         let stop = || self.process.cancelled.load(Ordering::SeqCst);
         let tell = |e: Event| { let _ = self.process.tx.send(e); };
         let begun = Instant::now();
-        let mut c = Checked { began, ports: Coverage::of(wanted), devices: Default::default() };
+        let before = c.devices.len();
+        let mut waiting = false;
         let mut start: Vec<Ipv4Addr> = vec![];
         if far {
             let all: Vec<Ipv4Addr> = self.plan.target.addresses().filter(|a| self.plan.includes(*a)).collect();
@@ -365,7 +394,12 @@ impl Job {
             let mut new: Vec<Ipv4Addr> = start.drain(..).chain(more).filter(|a| self.plan.includes(*a) && !c.devices.contains_key(a)).collect();
             new.sort(); new.dedup();
             if stop() || (new.is_empty() && whole_round) { break }
-            if new.is_empty() { thread::sleep(Duration::from_millis(100)); continue }
+            if new.is_empty() {
+                if !waiting { waiting = true; tell(Event::Progress { phase: "Looking for more devices".into(), percent: 100. }) }
+                thread::sleep(Duration::from_millis(100));
+                continue
+            }
+            waiting = false;
             names.look_up(&new);
             *live.checked.lock().unwrap() = Some(c.clone());
             c.devices.extend(ports::find(&new, wanted, pace, &stop, &mut |share, open| {
@@ -373,6 +407,7 @@ impl Job {
             }));
         }
         *live.checked.lock().unwrap() = Some(c.clone());
+        if before > 0 { return c }
         let open: usize = c.devices.values().map(Vec::len).sum();
         tell(Event::Line(format!("Netsonde tried {} ports on each of {} devices and found {open} open, in {:.1} seconds. Nmap looks at those now", wanted.len(), c.devices.len(), begun.elapsed().as_secs_f32())));
         c
@@ -381,6 +416,15 @@ impl Job {
 
 fn missing(all: &[Ipv4Addr], seen: &HashMap<Ipv4Addr, String>) -> Vec<Ipv4Addr> {
     all.iter().filter(|a| !seen.contains_key(a)).copied().collect()
+}
+
+/// Puts the devices of a second look by nmap into the results of the first. Neither text can hold such a tag by itself,
+/// because nmap writes `<` as `&lt;` everywhere else.
+fn add_devices(first: &mut Vec<u8>, second: &[u8]) {
+    let find = |text: &[u8], what: &[u8], from: usize| text[from..].windows(what.len()).position(|w| w == what).map(|i| i + from);
+    let start = [&b"<host>"[..], b"<host "].iter().filter_map(|t| find(second, t, 0)).min();
+    let end = second.windows(7).rposition(|w| w == b"</host>").map(|i| i + 7);
+    if let (Some(a), Some(b), Some(at)) = (start, end, find(first, b"<runstats>", 0)) && a < b { first.splice(at..at, [&second[a..b], b"\n"].concat()); }
 }
 
 /// nmap writes its command line at the top of the results file as soon as it starts.
@@ -487,6 +531,19 @@ mod tests {
         assert_eq!(end.scan.hosts.iter().map(|h| h.addr.to_string()).collect::<Vec<_>>(), ["127.0.0.2", "127.0.0.4"]);
         assert_eq!(end.scan.coverage.count(), 2);
         assert_eq!(netsonde_core::left_out(&end.scan.args), p.exclude);
+    }
+
+    #[test] fn two_looks_become_one() {
+        let one = |addr: &str, port: u16| format!("<?xml version=\"1.0\"?>\n<nmaprun scanner=\"nmap\" args=\"nmap {addr}\" start=\"5\"><hosthint><address addr=\"{addr}\" addrtype=\"ipv4\"/></hosthint>\n<host starttime=\"5\"><status state=\"up\"/><address addr=\"{addr}\" addrtype=\"ipv4\"/><ports><port protocol=\"tcp\" portid=\"{port}\"><state state=\"open\"/><service name=\"http\" product=\"&lt;host&gt;\"/></port></ports></host>\n<runstats><finished time=\"9\" exit=\"success\"/></runstats></nmaprun>").into_bytes();
+        let mut all = one("10.0.0.1", 80);
+        add_devices(&mut all, &one("10.0.0.2", 81));
+        let s = parse_xml(&all).unwrap();
+        assert!(s.complete && s.args.ends_with("10.0.0.1"));
+        assert_eq!(s.hosts.iter().map(|h| (h.addr.to_string(), h.open_ports().next().unwrap().number)).collect::<Vec<_>>(), [("10.0.0.1".to_string(), 80), ("10.0.0.2".to_string(), 81)]);
+        // A second look that found nothing changes nothing.
+        let before = all.clone();
+        add_devices(&mut all, b"<nmaprun><runstats></runstats></nmaprun>");
+        assert_eq!(all, before);
     }
 
     #[test] fn tells_what_it_knows_while_it_runs() {

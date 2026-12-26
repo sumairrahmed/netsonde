@@ -1,6 +1,6 @@
 //! What Windows knows about the networks this computer is on. Reading it sends nothing and needs no administrator rights.
 use netsonde_core::{Neighbor, Role, Target, vendor};
-use std::{collections::HashMap, net::Ipv4Addr, ptr, sync::{Mutex, atomic::{AtomicBool, AtomicUsize, Ordering}}, thread};
+use std::{collections::HashMap, net::Ipv4Addr, ptr, sync::{Mutex, atomic::{AtomicBool, AtomicUsize, Ordering}}, thread, time::{Duration, Instant}};
 use windows_sys::Win32::{
     NetworkManagement::IpHelper::{FreeMibTable, GetAdaptersAddresses, GetIpNetEntry2, GetIpNetTable2, IP_ADAPTER_ADDRESSES_LH, MIB_IPNET_ROW2, MIB_IPNET_TABLE2, ResolveIpNetEntry2},
     Networking::WinSock::{AF_INET, NlnsDelay, NlnsProbe, NlnsReachable, NlnsStale, SOCKADDR, SOCKADDR_IN},
@@ -151,16 +151,31 @@ pub fn usable(target: &Target, net: &LocalNet) -> Vec<Ipv4Addr> {
     target.addresses().filter(|&a| { let h = u32::from(a) & host; h != 0 && h != host }).collect()
 }
 
+/// The time between two questions. Wi-Fi passes these on to everyone at its lowest speed and drops what is too much at
+/// once: on a home network, 254 at the same time found 7 devices, and spread over three seconds 12.
+const GAP: Duration = Duration::from_millis(12);
+
+/// Lets one after the other go, however many threads there are.
+struct Turns(Mutex<Instant>);
+impl Turns {
+    fn new() -> Self { Self(Mutex::new(Instant::now())) }
+    fn wait(&self) {
+        let mine = { let mut next = self.0.lock().unwrap(); let mine = (*next).max(Instant::now()); *next = mine + GAP; mine };
+        thread::sleep(mine.saturating_duration_since(Instant::now()));
+    }
+}
+
 /// Asks for the hardware address of every address in `all`. Devices have to answer that to be on the network at
 /// all, so this finds the ones whose firewall ignores everything else. `report` gets the share done, the number found, and
 /// the one that was just found.
 pub fn sweep(all: &[Ipv4Addr], net: &LocalNet, stop: &AtomicBool, report: impl Fn(f32, usize, Option<(Ipv4Addr, &str)>) + Sync) -> HashMap<Ipv4Addr, String> {
     let (next, done, found) = (AtomicUsize::new(0), AtomicUsize::new(0), Mutex::new(HashMap::new()));
+    let turns = Turns::new();
     // Each unanswered address takes Windows a few seconds, nearly all of it waiting.
     thread::scope(|s| for _ in 0..all.len().min(256) {
         let _ = thread::Builder::new().stack_size(128 * 1024).spawn_scoped(s, || while !stop.load(Ordering::Relaxed) {
             let Some(&addr) = all.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
-            let mac = if addr == net.addr { Some(net.mac.clone()) } else { resolve(addr, net.interface) };
+            let mac = if addr == net.addr { Some(net.mac.clone()) } else { turns.wait(); resolve(addr, net.interface) };
             let mut list = found.lock().unwrap();
             if let Some(mac) = &mac { list.insert(addr, mac.clone()); }
             report((done.fetch_add(1, Ordering::Relaxed) + 1) as f32 / all.len() as f32, list.len(), mac.as_deref().map(|m| (addr, m)));
@@ -254,5 +269,11 @@ mod tests {
         assert_eq!(list.iter().map(|n| (n.addr, n.role, n.vendor.as_str())).collect::<Vec<_>>(),
             [(ip(1), Role::Gateway, "Icann, Iana Department"), (ip(7), Role::Device, ""), (ip(9), Role::ThisPc, "Hewlett Packard")]);
         assert!(describe(&Target::this_pc(), HashMap::new(), &nets).is_empty());
+    }
+
+    #[test] fn questions_are_spread_out() {
+        let (turns, begun) = (Turns::new(), Instant::now());
+        thread::scope(|s| for _ in 0..8 { s.spawn(|| for _ in 0..3 { turns.wait() }); });
+        assert!(begun.elapsed() >= GAP * 23, "{:?}", begun.elapsed());
     }
 }

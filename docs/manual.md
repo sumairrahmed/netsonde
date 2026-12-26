@@ -64,7 +64,9 @@ Windows shows the publisher as unknown, because Netsonde is not signed yet. A ha
 
 ## How devices are found
 
-On a network this PC is connected to (up to 4,096 addresses), Netsonde first asks Windows for the hardware address of every address. Every device has to answer that, even when its firewall ignores everything else. Nmap then checks the ports of the devices found. On other networks Nmap looks for devices itself by trying common ports, which misses devices that ignore them. A device noticed only later in a scan is listed with "Not checked".
+On a network this PC is connected to (up to 4,096 addresses), Netsonde first asks Windows for the hardware address of every address. Every device has to answer that, even when its firewall ignores everything else. Nmap then checks the ports of the devices found. On other networks Nmap looks for devices itself by trying common ports, which misses devices that ignore them.
+
+The questions are spread over a few seconds, because Wi-Fi drops many of them when they come all at once. Netsonde asks at least three times, and goes on as long as new devices turn up, so phones that save power have several chances. Devices that turn up late have their ports checked too, except in scans that leave finding ports to Nmap; there they are listed with "Not checked". A phone in deep sleep, or a device that is off, can still be missing.
 
 Changes are worked out from the last 24 scans of a network, not only the previous one. A device is new if none of the earlier ones had it, and "Seen again" if an earlier one had it but the previous one did not. It counts as gone once it misses 3 scans in a row. Each port is compared with the latest earlier scan that checked it.
 
