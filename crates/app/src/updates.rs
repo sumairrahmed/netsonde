@@ -7,7 +7,7 @@ use std::{sync::{Arc, OnceLock, atomic::{AtomicBool, AtomicU64, Ordering}}, time
 
 const DAY: Duration = Duration::from_secs(86400);
 
-pub struct Getting { done: Arc<AtomicU64>, stop: Arc<AtomicBool> }
+pub struct Getting { done: Arc<AtomicU64>, all: Arc<AtomicU64>, stop: Arc<AtomicBool> }
 
 #[derive(Default)]
 pub struct Updates {
@@ -61,11 +61,11 @@ impl Netsonde {
 
     fn get_update(&mut self, who: For, cx: &mut Context<Self>) {
         let Some(release) = self.updates.found.clone().filter(|_| self.updates.getting.is_none() && self.running.is_none()) else { return };
-        let (done, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
-        self.updates.getting = Some(Getting { done: done.clone(), stop: stop.clone() });
+        let (done, all, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
+        self.updates.getting = Some(Getting { done: done.clone(), all: all.clone(), stop: stop.clone() });
         self.updates.error = None;
         cx.notify();
-        let work = cx.background_executor().spawn(async move { update::fetch(&release, &done, &stop) });
+        let work = cx.background_executor().spawn(async move { update::fetch(&release, &done, &all, &stop) });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -113,9 +113,9 @@ impl Netsonde {
             let card = div().p_4().rounded(px(8.)).bg(c(SELECTED)).flex().flex_col().gap_3().child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(format!("Netsonde {} is available", r.version)));
             match (&u.getting, installed()) {
                 (Some(g), _) => {
-                    let done = g.done.load(Ordering::Relaxed);
-                    card.child(div().text_color(c(SOFT)).child(format!("Downloading, {} of {}", mb(done), mb(r.size))))
-                        .child(div().w_full().h(px(4.)).bg(c(RAISED)).child(div().h_full().w(relative((done as f32 / r.size.max(1) as f32).min(1.))).bg(c(LIME))))
+                    let (done, all) = (g.done.load(Ordering::Relaxed), g.all.load(Ordering::Relaxed));
+                    card.child(div().text_color(c(SOFT)).child(if all == 0 { "Downloading".to_string() } else { format!("Downloading, {} of {}", mb(done), mb(all)) }))
+                        .child(div().w_full().h(px(4.)).bg(c(RAISED)).child(div().h_full().w(relative((done as f32 / all.max(1) as f32).min(1.))).bg(c(LIME))))
                         .child(div().flex().child(plain("update-stop", "Cancel").on_click(cx.listener(|this, _, _, cx| { if let Some(g) = &this.updates.getting { g.stop.store(true, Ordering::Relaxed) } cx.notify() }))))
                 }
                 (None, Some(who)) => card.child(div().text_color(c(SOFT)).child(if who == For::Everyone { "Netsonde closes, Windows asks for administrator rights, and the new version opens. Your scan history stays." } else { "Netsonde closes, and the new version opens. Your scan history stays." }))

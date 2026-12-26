@@ -1,10 +1,11 @@
 //! Finds out whether there is a newer Netsonde, and gets it. Releases are read from GitHub without signing in, so only
 //! public ones are seen. Nothing is sent but the question itself.
 use crate::{For, Package, system};
-use serde_json::Value;
 use std::{cmp::Ordering, fs, path::{Path, PathBuf}, process::Command, sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}};
 
-const LIST: &str = "https://api.github.com/repos/sumairrahmed/netsonde/releases?per_page=20";
+/// The feed for news readers. GitHub's interface for programs answers only 60 questions an hour for each internet
+/// address, which all PCs of an office share.
+const LIST: &str = "https://github.com/sumairrahmed/netsonde/releases.atom";
 /// Every page and file of a release is below this.
 const HOME: &str = "https://github.com/sumairrahmed/netsonde/releases/";
 /// For trying it out: a server on this PC in place of GitHub. Others are not accepted.
@@ -14,13 +15,13 @@ const LIST_MOST: usize = 4 << 20;
 const FILE_MOST: usize = 200 << 20;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Release { pub version: String, pub page: String, pub size: u64, setup: String, sums: String }
+pub struct Release { pub version: String, pub page: String, setup: String, sum: String }
 
 struct Source { list: String, home: String }
 impl Source {
     fn get() -> Self {
         match std::env::var(TRIAL).ok().filter(|t| t.strip_prefix("http://127.0.0.1:").is_some_and(|p| p.parse::<u16>().is_ok())) {
-            Some(t) => Self { list: format!("{t}/releases"), home: format!("{t}/") },
+            Some(t) => Self { list: format!("{t}/releases.atom"), home: format!("{t}/") },
             None => Self { list: LIST.into(), home: HOME.into() },
         }
     }
@@ -44,37 +45,42 @@ fn order(a: &str, b: &str) -> Option<Ordering> {
 
 fn setup_name(version: &str) -> String { format!("netsonde-{version}-windows-x64-setup.exe") }
 
-/// The newest release after `now` that has an installer and its checksum. Early versions are only for those who use one.
-fn newest(list: &Value, now: &str, home: &str) -> Option<Release> {
-    let early = !parts(now)?.1.is_empty();
-    list.as_array()?.iter().filter(|r| r["draft"] != true && (early || (r["prerelease"] != true && r["tag_name"].as_str().and_then(parts).is_some_and(|p| p.1.is_empty())))).filter_map(|r| {
-        let version = r["tag_name"].as_str()?.trim_start_matches('v');
-        if order(version, now)? != Ordering::Greater { return None }
-        let file = |name: &str| r["assets"].as_array()?.iter().find(|a| a["name"] == name).and_then(|a| Some((a["browser_download_url"].as_str().filter(|u| u.starts_with(home))?.to_string(), a["size"].as_u64()?)));
-        let ((setup, size), (sums, _)) = (file(&setup_name(version))?, file("SHA256SUMS.txt")?);
-        Some(Release { version: version.into(), page: r["html_url"].as_str().filter(|u| u.starts_with(home)).unwrap_or(home).into(), size, setup, sums })
-    }).max_by(|a, b| order(&a.version, &b.version).unwrap_or(Ordering::Equal))
+/// The versions in the feed that come after `now`, the newest first. Early versions are only for those who use one.
+fn newer(feed: &str, now: &str, home: &str) -> Vec<String> {
+    let Some((_, before)) = parts(now) else { return vec![] };
+    let link = format!("href=\"{home}tag/v");
+    // Notes in the feed cannot look like such a link, because their quotation marks are written in another way.
+    let mut all: Vec<String> = feed.split(&link).skip(1).filter_map(|t| t.split('"').next()).filter(|v| v.len() < 40 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"-.".contains(&b)))
+        .filter(|v| parts(v).is_some_and(|p| p.1.is_empty() || !before.is_empty()) && order(v, now) == Some(Ordering::Greater)).map(String::from).collect();
+    all.sort_by(|a, b| order(b, a).unwrap_or(Ordering::Equal));
+    all.dedup();
+    all
+}
+
+fn look_at(s: &Source, now: &str) -> Result<Option<Release>, String> {
+    let feed = system::download(&s.list, LIST_MOST, &mut |_, _| true)?;
+    // A version may have been tagged without files, or its files may still be on their way.
+    for version in newer(&String::from_utf8_lossy(&feed), now, &s.home).into_iter().take(3) {
+        let (name, files) = (setup_name(&version), format!("{}download/v{version}/", s.home));
+        let sums = match system::download(&format!("{files}SHA256SUMS.txt"), 1 << 16, &mut |_, _| true) { Ok(s) => s, Err(e) if e == system::NONE => continue, Err(e) => return Err(e) };
+        if let Some(sum) = checksum(&String::from_utf8_lossy(&sums), &name) { return Ok(Some(Release { page: format!("{}tag/v{version}", s.home), setup: format!("{files}{name}"), sum: sum.into(), version })) }
+    }
+    Ok(None)
 }
 
 /// Asks for a newer version than this one.
-pub fn look() -> Result<Option<Release>, String> {
-    let s = Source::get();
-    let text = system::download(&s.list, LIST_MOST, &mut |_| true)?;
-    Ok(newest(&serde_json::from_slice(&text).map_err(|_| "The answer from GitHub could not be read")?, crate::VERSION, &s.home))
-}
+pub fn look() -> Result<Option<Release>, String> { look_at(&Source::get(), crate::VERSION) }
 
 fn checksum<'a>(sums: &'a str, name: &str) -> Option<&'a str> {
     sums.lines().find_map(|l| { let (sum, file) = l.trim().split_once(char::is_whitespace)?; (file.trim_start_matches([' ', '*']) == name && sum.len() == 64).then_some(sum) })
 }
 
-/// Gets the installer into a folder of its own. It is only kept if it is the one the release says it is.
-pub fn fetch(r: &Release, done: &AtomicU64, stop: &AtomicBool) -> Result<PathBuf, String> {
+/// Gets the installer into a folder of its own. It is only kept if it is the one the release says it is. `done` and
+/// `all` are bytes; `all` stays 0 as long as the size is not known.
+pub fn fetch(r: &Release, done: &AtomicU64, all: &AtomicU64, stop: &AtomicBool) -> Result<PathBuf, String> {
     let name = setup_name(&r.version);
-    let sums = system::download(&r.sums, 1 << 16, &mut |_| !stop.load(Relaxed))?;
-    let sums = String::from_utf8_lossy(&sums);
-    let sum = checksum(&sums, &name).ok_or("The release has no checksum for the setup file, so it was not used")?;
-    let file = system::download(&r.setup, FILE_MOST, &mut |n| { done.store(n as u64, Relaxed); !stop.load(Relaxed) })?;
-    if !system::sha256(&file).eq_ignore_ascii_case(sum) { return Err("The download does not match its checksum, so it was not used".into()) }
+    let file = system::download(&r.setup, FILE_MOST, &mut |n, of| { done.store(n as u64, Relaxed); all.store(of, Relaxed); !stop.load(Relaxed) })?;
+    if !system::sha256(&file).eq_ignore_ascii_case(&r.sum) { return Err("The download does not match its checksum, so it was not used".into()) }
     let dir = std::env::temp_dir().join(format!("{FOLDER}{}-{}", std::process::id(), system::ticks()));
     let to = dir.join(name);
     let kept = fs::create_dir(&dir).and_then(|_| fs::write(&to, file)).map_err(|e| format!("The download could not be saved: {e}")).and_then(|_| Package::read(&to).ok_or_else(|| "The download is not an installer".to_string()));
@@ -98,7 +104,6 @@ pub(crate) fn folder(program: &Path) -> Option<&Path> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
     use std::{io::{Read, Write}, net::TcpListener, thread};
 
     #[test] fn versions_are_in_order() {
@@ -107,28 +112,33 @@ mod tests {
         assert_eq!((order("v0.1.0", "0.1.0"), order("latest", "0.1.0"), order("1.0", "0.1.0")), (Some(Ordering::Equal), None, None));
     }
 
-    fn release(v: &str, early: bool, home: &str) -> Value {
-        let file = |n: String| json!({ "name": n, "size": 5, "browser_download_url": format!("{home}download/v{v}/{n}") });
-        json!({ "tag_name": format!("v{v}"), "draft": false, "prerelease": early, "html_url": format!("{home}tag/v{v}"), "assets": [file(setup_name(v)), file("SHA256SUMS.txt".into())] })
+    fn feed(home: &str, versions: &[&str]) -> String {
+        let entry = |v: &&str| format!("<entry><id>tag:github.com,2008:Repository/1/v{v}</id><link rel=\"alternate\" type=\"text/html\" href=\"{home}tag/v{v}\"/><title>Netsonde {v}</title><content type=\"html\">&lt;a href=&quot;{home}tag/v99.0.0&quot;&gt;</content></entry>");
+        format!("<feed><link type=\"text/html\" rel=\"alternate\" href=\"{home}\"/>{}</feed>", versions.iter().map(entry).collect::<String>())
     }
 
     #[test] fn picks_the_newest_that_fits() {
-        let mut list = json!([release("0.1.0", false, HOME), release("0.2.0-alpha.1", true, HOME), release("0.1.0-alpha.3", true, HOME)]);
-        let v = |list: &Value, now: &str| newest(list, now, HOME).map(|r| r.version);
-        assert_eq!(v(&list, "0.1.0-alpha.2").as_deref(), Some("0.2.0-alpha.1"));
-        assert_eq!((v(&list, "0.0.9").as_deref(), v(&list, "0.1.0"), v(&list, "0.2.0")), (Some("0.1.0"), None, None), "no early versions for those who do not use one");
-        // Drafts, releases without an installer, and files from elsewhere do not count.
-        list[1]["draft"] = true.into();
-        list[0]["assets"] = json!([]);
-        assert_eq!(v(&list, "0.1.0-alpha.2").as_deref(), Some("0.1.0-alpha.3"));
-        list[2]["assets"][0]["browser_download_url"] = "https://github.com/someone/else/setup.exe".into();
-        assert_eq!((v(&list, "0.1.0-alpha.2"), v(&json!({ "message": "Not Found" }), "0.1.0")), (None, None));
+        let text = feed(HOME, &["0.1.0-alpha.3", "0.2.0-alpha.1", "0.1.0", "0.1.0-alpha.10", "0.0.1", "nightly", "0.3.0/../../x"]);
+        assert_eq!(newer(&text, "0.1.0-alpha.2", HOME), ["0.2.0-alpha.1", "0.1.0", "0.1.0-alpha.10", "0.1.0-alpha.3"]);
+        assert_eq!(newer(&text, "0.0.9", HOME), ["0.1.0"], "no early versions for those who do not use one");
+        assert!(newer(&text, "0.2.0", HOME).is_empty() && newer("Not Found", "0.1.0", HOME).is_empty());
+        assert!(newer(&feed("https://github.com/someone/else/releases/", &["9.0.0"]), "0.1.0", HOME).is_empty());
+    }
+
+    #[test] fn passes_over_versions_without_files() {
+        // The address is only known once the server is there, so the feed is made for each question.
+        let sums = |v: &str| format!("{}  {}\n", "a".repeat(64), setup_name(v)).into_bytes();
+        let at = serve(vec![("releases.atom".into(), b"FEED".to_vec()), ("download/v0.3.0/SHA256SUMS.txt".into(), b"nothing here".to_vec()), ("download/v0.2.0/SHA256SUMS.txt".into(), sums("0.2.0"))], 4);
+        let s = Source { list: format!("{at}releases.atom"), home: at.clone() };
+        let r = look_at(&s, "0.1.0").unwrap().unwrap();
+        assert_eq!((r.version.as_str(), r.page, r.setup), ("0.2.0", format!("{at}tag/v0.2.0"), format!("{at}download/v0.2.0/{}", setup_name("0.2.0"))));
     }
 
     /// Answers as many requests as there are, by their path.
     fn serve(answers: Vec<(String, Vec<u8>)>, times: usize) -> String {
         let l = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         let at = format!("http://127.0.0.1:{}/", l.local_addr().unwrap().port());
+        let home = at.clone();
         thread::spawn(move || {
             let mut left = times;
             for mut s in l.incoming().flatten() {
@@ -138,7 +148,7 @@ mod tests {
                 // Another test may be trying ports.
                 let Some(path) = text.strip_prefix("GET /").and_then(|t| t.split(' ').next()) else { continue };
                 match answers.iter().find(|a| a.0 == path) {
-                    Some((_, body)) => { let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).and_then(|_| s.write_all(body)); }
+                    Some((_, body)) => { let body = &if body == b"FEED" { feed(&home, &["0.4.0", "0.3.0", "0.2.0"]).into_bytes() } else { body.clone() }; let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).and_then(|_| s.write_all(body)); }
                     None => { let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"); }
                 }
                 left -= 1;
@@ -153,10 +163,12 @@ mod tests {
         let good = [&b"program"[..], b"licences", &7u64.to_le_bytes(), &8u64.to_le_bytes(), b"netsonde-package"].concat();
         let name = setup_name("9.0.0");
         let get = |file: &[u8], sum: String, stop: bool| {
-            let at = serve(vec![("s".into(), file.to_vec()), ("c".into(), format!("{sum}  {name}\r\n").into_bytes())], 2);
-            let r = Release { version: "9.0.0".into(), page: String::new(), size: file.len() as u64, setup: format!("{at}s"), sums: format!("{at}c") };
-            let done = AtomicU64::new(0);
-            (fetch(&r, &done, &AtomicBool::new(stop)), done.into_inner())
+            let at = serve(vec![("s".into(), file.to_vec())], 1);
+            let r = Release { version: "9.0.0".into(), page: String::new(), setup: format!("{at}s"), sum: checksum(&format!("x\r\n{sum}  {name}\r\n"), &name).unwrap().into() };
+            let (done, all) = (AtomicU64::new(0), AtomicU64::new(0));
+            let got = fetch(&r, &done, &all, &AtomicBool::new(stop));
+            assert!(stop || all.into_inner() == file.len() as u64);
+            (got, done.into_inner())
         };
         let (file, done) = get(&good, system::sha256(&good), false);
         let file = file.unwrap();
@@ -166,7 +178,7 @@ mod tests {
         assert!(get(b"text", system::sha256(b"text"), false).0.unwrap_err().contains("not an installer"));
         assert!(get(&good, system::sha256(&good), true).0.is_err());
         let gone = serve(vec![], 1);
-        assert_eq!(system::download(&format!("{gone}x"), 99, &mut |_| true), Err(system::NONE.into()));
-        assert!(system::download("http://example.com/", 99, &mut |_| true).is_err(), "nothing without encryption");
+        assert_eq!(system::download(&format!("{gone}x"), 99, &mut |_, _| true), Err(system::NONE.into()));
+        assert!(system::download("http://example.com/", 99, &mut |_, _| true).is_err(), "nothing without encryption");
     }
 }

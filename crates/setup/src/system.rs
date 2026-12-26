@@ -130,8 +130,9 @@ pub fn link(at: &Path, program: &Path) -> io::Result<()> {
 pub const NONE: &str = "Netsonde has no public releases yet";
 
 /// Gets a file with Windows' own functions, which know the proxy of the company and check certificates. Only encrypted,
-/// but for servers on this PC. `going` gets the bytes so far and says whether to go on.
-pub fn download(url: &str, most: usize, going: &mut dyn FnMut(usize) -> bool) -> Result<Vec<u8>, String> {
+/// but for servers on this PC. `going` gets the bytes so far and all there
+/// are, or 0 if that is not known, and says whether to go on.
+pub fn download(url: &str, most: usize, going: &mut dyn FnMut(usize, u64) -> bool) -> Result<Vec<u8>, String> {
     use windows_sys::Win32::Networking::WinHttp::*;
     struct Handle(*mut c_void);
     impl Drop for Handle { fn drop(&mut self) { if !self.0.is_null() { unsafe { WinHttpCloseHandle(self.0) }; } } }
@@ -157,9 +158,12 @@ pub fn download(url: &str, most: usize, going: &mut dyn FnMut(usize) -> bool) ->
         let (mut status, mut size) = (0u32, 4u32);
         ok(WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, ptr::null(), (&raw mut status).cast(), &mut size, ptr::null_mut()) != 0)?;
         match status { 200 => {} 404 => return Err(NONE.into()), 403 | 429 => return Err("GitHub wants to be asked again later".into()), n => return Err(format!("GitHub answered with an error ({n})")) }
+        let (mut length, mut size) = (0u32, 4u32);
+        let known = WinHttpQueryHeaders(request.0, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER, ptr::null(), (&raw mut length).cast(), &mut size, ptr::null_mut()) != 0;
+        let of = if known { length as u64 } else { 0 };
         let (mut all, mut part) = (vec![], vec![0u8; 1 << 16]);
         loop {
-            if !going(all.len()) { return Err("Cancelled".into()) }
+            if !going(all.len(), of) { return Err("Cancelled".into()) }
             let mut n = 0;
             ok(WinHttpReadData(request.0, part.as_mut_ptr().cast(), part.len() as u32, &mut n) != 0)?;
             if n == 0 { return Ok(all) }
