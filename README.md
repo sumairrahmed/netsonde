@@ -23,6 +23,11 @@ It is written in Rust and draws its own window with [GPUI](https://www.gpui.rs).
 - **Finds quiet devices too.** On your own network it asks for hardware addresses, which every device has to answer, even when its firewall ignores Nmap.
 - **Tells you what a device is.** Hostname, vendor, model, type and system, from the hardware address and from what the device says about itself. Guesses are marked as guesses.
 - **Keeps track of changes.** New devices, ports that opened or closed, devices that left. A change stays on the list until you mark it as expected.
+- **Watches by itself.** Plan a scan for every hour, day or week. Windows starts it, also when Netsonde is closed, and you get a notification when something changed.
+- **Scans several networks at once.** Up to three side by side, and more wait for their turn.
+- **Shows the real cabling.** Managed switches tell which device is on which port, and the map draws it. Other maps only group devices.
+- **Checks UDP too.** DNS, DHCP, SNMP, VPN and other services that a TCP scan cannot see.
+- **Takes your old scans along.** Import what Nmap or Zenmap saved, and compare new scans with it.
 - **Keeps networks apart.** Home and office can use the same addresses without their scans being mixed up.
 - **Lets you name things.** Give devices names and notes; they follow a device when its address changes.
 - **Runs Nmap's scripts safely.** Nine ready checks with answers in plain words, and all other scripts with a warning before the risky ones.
@@ -47,13 +52,13 @@ The pictures show a made-up office network.
 
 | | |
 |---|---|
-| **Windows** | Windows 11, 64-bit |
+| **Windows** | Windows 10 or 11, 64-bit |
 | **[Nmap](https://nmap.org/download.html)** | Installed separately. Netsonde finds it by itself. A recent version knows more devices and services |
 | **Space** | About 25 MB, plus your scan history |
 | **Administrator rights** | Not needed to install for yourself, or for normal scans |
-| **Npcap** | Only to recognise operating systems and for half-open scans. It comes with Nmap's installer |
+| **Npcap** | Only for UDP, to recognise operating systems and for half-open scans. It comes with Nmap's installer |
 
-For those two kinds of scan, Windows asks for administrator rights each time, and only Nmap gets them.
+For those kinds of scan, Windows asks for administrator rights each time, and only Nmap gets them.
 
 ## Install it
 
@@ -104,7 +109,7 @@ Scanning networks without permission can be illegal. Use Netsonde on networks yo
 
 ## Not there yet
 
-UDP scans, several scans at once and scheduled scans. Only IPv4 networks are scanned. The [plan](PLAN.md) says what comes next.
+IPv6, SNMP version 3 for switches, and scripts over UDP. The [plan](PLAN.md) says what comes next.
 
 ## More
 

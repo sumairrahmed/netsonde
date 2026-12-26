@@ -1,8 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Netsonde: a native window for Nmap. It scans this computer and the networks you choose.
+mod cables_view;
 mod changes_view;
 mod frame;
 mod icons;
+mod import_view;
+mod jobs;
 mod label_view;
 mod map_view;
 mod networks;
@@ -10,6 +13,7 @@ mod new_scan_view;
 mod picker;
 mod reports_view;
 mod scans_view;
+mod scheduled;
 mod scripts_view;
 mod settings_view;
 mod setup_view;
@@ -31,9 +35,9 @@ fn portable(program: &Path) -> Option<PathBuf> {
     home.join(PORTABLE).is_file().then(|| home.join("data"))
 }
 
-/// `%LOCALAPPDATA%\Netsonde\netsonde.db`, or the same in the folder in NETSONDE_DATA, or beside a portable copy.
-fn data_file() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("NETSONDE_DATA").map(PathBuf::from) {
+/// `%LOCALAPPDATA%\Netsonde\netsonde.db`, or the same in the folder in NETSONDE_DATA or after `--data=`, or beside a portable copy.
+fn data_file(chosen: Option<&Path>) -> Option<PathBuf> {
+    if let Some(dir) = chosen {
         std::fs::create_dir_all(&dir).ok()?;
         return Some(take_over(&dir.join("sonde.db"), dir.join("netsonde.db")));
     }
@@ -59,9 +63,16 @@ fn take_over(old: &Path, new: PathBuf) -> PathBuf {
 
 fn main() {
     // `--sample` shows a made-up network, `--sample=5000` a large one. `--view=map|services|changes|scans|scripts|reports|settings|new` picks the first view.
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // A click on a notification. Links can come from anywhere, so all that is taken from one is which plan it is about.
+    let link = args.first().and_then(|a| a.strip_prefix(netsonde_setup::notify::LINK)).map(|uid| uid.trim_end_matches('/').to_string());
+    if link.is_some() { args.clear() }
+    let link = link.filter(|uid| netsonde_core::Schedule::is_uid(uid));
     // The invisible copy that runs nmap with administrator rights. It has no window and reads nothing else.
     if args.first().is_some_and(|a| a == netsonde_engine::rights::FLAG) { if let Some(pipe) = args.get(1) { netsonde_engine::rights::serve(pipe) } return }
+    let data = args.iter().find_map(|a| a.strip_prefix("--data=")).map(PathBuf::from).or_else(|| std::env::var_os("NETSONDE_DATA").map(PathBuf::from));
+    // Windows starts planned scans this way.
+    if let Some(uid) = args.iter().find_map(|a| a.strip_prefix("--scheduled=")) { if let Some(file) = data_file(data.as_deref()) { scheduled::run(uid, &file) } return }
     // The installer is this program with a package behind it, and the uninstaller is the installed one.
     let wishes = netsonde_setup::Wishes::read(&args);
     if let Some(task) = std::env::current_exe().ok().and_then(|p| netsonde_setup::task(&p, &wishes)) {
@@ -95,8 +106,12 @@ fn main() {
         };
         gpui_kit::open_window(options, cx, move |window, cx| {
             frame::hide_border(window);
-            let store = if sample.is_some() { None } else { data_file().and_then(|f| Store::open(&f).ok()) };
-            cx.new(|cx| Netsonde::new(store, sample, first_view, window, cx))
+            let store = if sample.is_some() { None } else { data_file(data.as_deref()).and_then(|f| Store::open(&f).ok()) };
+            let view = cx.new(|cx| Netsonde::new(store, sample, first_view, data, window, cx));
+            if let Some(uid) = link { view.update(cx, |v, cx| v.open_plan(&uid, cx)) }
+            let asked = view.downgrade();
+            window.on_window_should_close(cx, move |_, cx| asked.update(cx, |v, cx| v.may_close(cx)).unwrap_or(true));
+            view
         }).detach_and_log_err(cx);
     });
 }

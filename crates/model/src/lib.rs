@@ -1,17 +1,18 @@
 //! What the window shows, worked out from scans. No drawing here, so it can be tested.
 pub mod sample;
+pub mod plans;
 pub mod checks;
 mod log;
 mod settings;
 mod topology;
 pub mod report;
 
-pub use topology::{Branch, By, Layout, RAIL_Y, ROOT_Y, TILE, branches, layout};
+pub use topology::{Branch, By, Layout, RAIL_Y, ROOT_Y, TILE, branches, cabled, layout};
 pub use settings::{Keep, Settings, speed};
 pub use log::{Cell, Event, Log, Track, what};
 
 use chrono::{DateTime, Local, TimeZone};
-use netsonde_core::{COMPARED, Change, Comparison, Expected, Host, DeviceChange, Port, Rules, Scan, Timeline, tidy_command};
+use netsonde_core::{COMPARED, Change, Comparison, Expected, Host, DeviceChange, Port, Rules, Scan, Timeline, tidy_command, PortId};
 use std::{collections::HashMap, net::IpAddr, sync::atomic::{AtomicBool, Ordering}};
 
 /// Scans in the chart. `from_scans` should get more than this, so that the oldest shown have something to compare with.
@@ -23,7 +24,7 @@ pub const GROUPS: [&str; 8] = ["Network", "Servers", "Printers", "Workstations",
 pub enum SocketState { Open, New, Closed }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Socket { pub port: u16, pub service: String, pub detail: String, pub state: SocketState,
+pub struct Socket { pub port: PortId, pub service: String, pub detail: String, pub state: SocketState,
     /// What nmap's scripts reported: name and text.
     pub scripts: Vec<(String, String)>,
 }
@@ -74,7 +75,7 @@ impl Row {
         if self.earlier == 0 && !self.live { return "First scan, so there is nothing to compare with yet".into() }
         if self.left() == 0 && self.waiting > 0 { return if self.waiting == 1 { "1 change from an earlier scan is still to review".into() } else { format!("{} changes from earlier scans are still to review", self.waiting) } }
         let since = self.since.map(|t| since_label(t, now)).unwrap_or_default();
-        let name = |p: u16| self.sockets.iter().find(|s| s.port == p && !s.service.is_empty())
+        let name = |p: PortId| self.sockets.iter().find(|s| s.port == p && !s.service.is_empty())
             .map(|s| format!("Port {p} ({})", s.service)).unwrap_or(format!("Port {p}"));
         match self.changes.as_slice() {
             [] if self.returning => format!("It was missing from the scan before this one. Nothing has changed since {since}, when it was last seen"),
@@ -139,9 +140,9 @@ impl Network {
         let rows = now.hosts.iter().map(|h| {
             let DeviceChange { changes, since, returning, closed } = diffs.devices.remove(&h.addr).unwrap_or_default();
             let new_device = changes == [Change::NewDevice];
-            let socket = |p: &Port, state, detail| Socket { port: p.number, service: p.service.clone(), detail, state, scripts: p.scripts.clone() };
+            let socket = |p: &Port, state, detail| Socket { port: p.id(), service: p.service.clone(), detail, state, scripts: p.scripts.clone() };
             let mut sockets: Vec<Socket> = h.open_ports().map(|p| {
-                let fresh = new_device || changes.contains(&Change::Opened(p.number));
+                let fresh = new_device || changes.contains(&Change::Opened(p.id()));
                 socket(p, if fresh { SocketState::New } else { SocketState::Open }, if !now.complete && p.service.is_empty() { "Nmap has not looked at it yet".into() } else if versions { p.detail() } else { "This scan did not check versions".into() })
             }).collect();
             sockets.extend(closed.iter().map(|p| socket(p, SocketState::Closed, "No longer answers".into())));
@@ -193,8 +194,8 @@ impl Network {
     }
 
     /// The ports worth a column in the Services grid: changed ones first, then the most common.
-    pub fn columns(&self, rows: &[usize], max: usize) -> (Vec<(u16, String)>, usize) {
-        let mut seen: HashMap<u16, (bool, usize, &str)> = HashMap::new();
+    pub fn columns(&self, rows: &[usize], max: usize) -> (Vec<(PortId, String)>, usize) {
+        let mut seen: HashMap<PortId, (bool, usize, &str)> = HashMap::new();
         for s in rows.iter().flat_map(|&i| &self.rows[i].sockets) {
             let e = seen.entry(s.port).or_insert((false, 0, &s.service));
             e.0 |= s.state != SocketState::Open;
@@ -218,6 +219,8 @@ pub struct Past {
     pub command: Option<String>,
     pub nmap_version: String,
     pub ports_checked: usize,
+    /// Over UDP.
+    pub udp_checked: usize,
     pub devices: usize,
     /// Devices that were on the network but whose ports were not checked.
     pub unchecked: usize,
@@ -253,7 +256,7 @@ pub fn past(scans: &[Scan], about: Vec<(i64, String, Expected)>, rules: &Rules) 
     about.into_iter().zip(scans).enumerate().map(|(i, ((id, profile, expected), scan))| {
         let net = Network::build(scan, i.checked_sub(1).map(|b| &scans[b]), i.min(COMPARED), line.compare(i), &expected);
         Past {
-            id, profile, started: scan.started, took: net.took, nmap_version: scan.nmap_version.clone(), ports_checked: scan.coverage.count(),
+            id, profile, started: scan.started, took: net.took, nmap_version: scan.nmap_version.clone(), ports_checked: scan.coverage.count(), udp_checked: scan.udp.count(),
             devices: net.rows.len(), unchecked: if net.ports_checked == 0 { 0 } else { net.rows.iter().filter(|r| r.host.quiet).count() },
             open_ports: scan.hosts.iter().map(|h| h.open_ports().count()).sum(), first: i == 0, to_review: net.to_review(),
             changed: net.rows.iter().filter(|r| !r.changes.is_empty()).map(|r| (r.host.display_name(), r.host.addr, r.note(), r.hot())).collect(),
@@ -276,11 +279,14 @@ pub fn use_24_hours(yes: bool) { HALF_DAYS.store(!yes, Ordering::Relaxed) }
 fn clock(t: &DateTime<Local>) -> String { time_of(t, HALF_DAYS.load(Ordering::Relaxed)) }
 fn time_of(t: &DateTime<Local>, half_days: bool) -> String { t.format(if half_days { "%-I:%M %p" } else { "%H:%M" }).to_string() }
 
+/// "25 December", with the year if it is not plain which one is meant.
+fn day(t: &DateTime<Local>, now: i64) -> String { t.format(if (now - t.timestamp()).abs() > 200 * 86400 { "%-d %B %Y" } else { "%-d %B" }).to_string() }
+
 /// "09:14 today" or "12 December".
 pub fn since_label(ts: i64, now: i64) -> String {
     match (local(ts), local(now)) {
         (Some(t), Some(n)) if t.date_naive() == n.date_naive() => format!("{} today", clock(&t)),
-        (Some(t), _) => t.format("%-d %B").to_string(),
+        (Some(t), _) => day(&t, now),
         _ => "an earlier scan".into(),
     }
 }
@@ -289,7 +295,7 @@ pub fn since_label(ts: i64, now: i64) -> String {
 pub fn when(ts: i64, now: i64) -> String {
     match (local(ts), local(now)) {
         (Some(t), Some(n)) if t.date_naive() == n.date_naive() => format!("today at {}", clock(&t)),
-        (Some(t), _) => format!("{} at {}", t.format("%-d %B"), clock(&t)),
+        (Some(t), _) => format!("{} at {}", day(&t, now), clock(&t)),
         _ => "at an unknown time".into(),
     }
 }
@@ -313,7 +319,7 @@ mod tests {
         let count = |q, g, c| net.filter(q, g, c).len();
         assert_eq!([count("port:3389", None, false), count("", None, true), count("", Some("Servers"), false), count("zzz", None, false)], [4, 5, 6, 0]);
         let p = net.rows.iter().find(|r| r.host.display_name() == "printer-02").unwrap();
-        assert_eq!(p.sockets.iter().map(|s| (s.port, s.state)).collect::<Vec<_>>(), [(80, SocketState::Open), (443, SocketState::Closed), (9100, SocketState::Open)]);
+        assert_eq!(p.sockets.iter().map(|s| (s.port.number, s.state)).collect::<Vec<_>>(), [(80, SocketState::Open), (443, SocketState::Closed), (9100, SocketState::Open)]);
         assert_eq!(p.note(), "Port 443 closed");
         assert!(p.sentence(now()).starts_with("Port 443 (https) has closed"));
         let (cols, total) = net.columns(&net.filter("", None, false), 10);
@@ -384,5 +390,13 @@ mod tests {
     #[test] fn writes_times_both_ways() {
         let t = |h, m| Local.with_ymd_and_hms(2026, 12, 25, h, m, 0).unwrap();
         assert_eq!([time_of(&t(0, 5), true), time_of(&t(12, 0), true), time_of(&t(21, 14), true), time_of(&t(9, 14), false)], ["12:05 AM", "12:00 PM", "9:14 PM", "09:14"]);
+    }
+
+    #[test] fn old_dates_have_a_year() {
+        use chrono::TimeZone;
+        let at = |y, m, d| Local.with_ymd_and_hms(y, m, d, 9, 0, 0).unwrap().timestamp();
+        let now = at(2027, 1, 3);
+        assert_eq!([since_label(at(2026, 12, 25), now), since_label(at(2025, 12, 25), now), since_label(at(2026, 2, 1), now)], ["25 December", "25 December 2025", "1 February 2026"]);
+        assert!(when(at(2023, 11, 15), now).starts_with("15 November 2023 at "));
     }
 }

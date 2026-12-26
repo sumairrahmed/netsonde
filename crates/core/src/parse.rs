@@ -78,16 +78,17 @@ pub fn parse_xml(bytes: &[u8]) -> Result<Scan, ParseError> {
                     args: capped(e, "args", 32 * 1024).unwrap_or_default(),
                     nmap_version: attr(e, "version").unwrap_or_default(),
                     coverage: Coverage::default(),
+                    udp: Coverage::default(),
                     hosts: vec![],
                     complete: false,
                     scripts: vec![],
                     checked: None,
                 });
             }
-            b"scaninfo" => if let Some(s) = scan.as_mut() && attr(e, "protocol").as_deref() == Some("tcp") {
+            b"scaninfo" => if let Some(s) = scan.as_mut() && let Some(udp) = match attr(e, "protocol").as_deref() { Some("tcp") => Some(false), Some("udp") => Some(true), _ => None } {
                 // Not through attr(): the list of ports can be longer than the text cap.
                 if let Some(a) = e.attributes().flatten().find(|a| a.key.as_ref() == b"services") {
-                    s.coverage = Coverage::parse(&String::from_utf8_lossy(&a.value));
+                    *(if udp { &mut s.udp } else { &mut s.coverage }) = Coverage::parse(&String::from_utf8_lossy(&a.value));
                 }
             },
             b"finished" => if let Some(s) = scan.as_mut() {
@@ -137,7 +138,7 @@ fn pending_host(slot: &mut Option<Host>) {
 }
 
 fn finish(mut h: Host) -> Host {
-    h.ports.sort_by_key(|p| p.number);
+    h.ports.sort_by_key(Port::id);
     if h.os.is_none() {
         h.os = h.ports.iter().map(|p| &p.ostype).find(|o| !o.is_empty()).cloned();
     }
@@ -147,7 +148,7 @@ fn finish(mut h: Host) -> Host {
 
 /// Only claims a type when the evidence is plain; everything else stays "not identified".
 pub(crate) fn guess_kind(h: &Host) -> Kind {
-    let open = |n| h.open_ports().any(|p| p.number == n);
+    let open = |n| h.open_tcp().any(|p| p.number == n);
     if h.is_this_pc() { Kind::Pc }
     else if open(9100) || open(631) && open(515) { Kind::Printer }
     else if open(3306) || open(5432) || open(1433) { Kind::Database }

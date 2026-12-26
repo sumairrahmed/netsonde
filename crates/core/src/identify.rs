@@ -143,7 +143,7 @@ impl Host {
         let maker = first(About::Maker);
         let offers: Vec<&str> = self.clues.iter().filter(|c| c.about == About::Offers).map(|c| c.text.as_str()).collect();
         let lower = |t: &Option<String>| t.as_deref().unwrap_or_default().to_lowercase();
-        let open = |n| self.open_ports().any(|p| p.number == n);
+        let open = |n| self.open_tcp().any(|p| p.number == n);
 
         let android = by_source(About::Name).iter().any(|c| android(&c.text));
         let mut kind = self.kind;

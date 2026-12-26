@@ -32,7 +32,7 @@ pub struct Changes {
     /// The last scan with a column, by place; the latest if none was chosen.
     end: Option<usize>,
     /// What the panel is about: address and port of a track, and the id of a scan.
-    picked: Option<(IpAddr, Option<u16>, i64)>,
+    picked: Option<(IpAddr, Option<netsonde_core::PortId>, i64)>,
     /// Marked while the screen was in use. They stay in the list, so that a mark can be taken back.
     kept: Vec<(i64, IpAddr, Change)>,
     list_scroll: UniformListScrollHandle,

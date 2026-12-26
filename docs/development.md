@@ -14,7 +14,9 @@ Nmap must be installed; Netsonde finds it in Program Files or on PATH. Scans use
 | `--sample=10000` | The same with 10,000 devices, to check large lists |
 | `--view=map`, `--view=services`, `--view=changes`, `--view=scans`, `--view=scripts`, `--view=reports`, `--view=settings` or `--view=new` | Opens on that view |
 
-Scan history is kept in `%LOCALAPPDATA%\Netsonde\netsonde.db`. Set `NETSONDE_DATA` to use another folder. If a file called `portable.txt` is beside the program, everything is kept in the folder `data` next to it instead.
+Scan history is kept in `%LOCALAPPDATA%\Netsonde\netsonde.db`. Set `NETSONDE_DATA` or add `--data=` and a folder to use another one. If a file called `portable.txt` is beside the program, everything is kept in the folder `data` next to it instead.
+
+Planned scans are tasks in Windows' Task Scheduler called "Netsonde scan" and an id. They start the program with `--scheduled=` and that id, which scans without a window (`crates/app/src/scheduled.rs`). A click on a notification opens `netsonde:` and the id; nothing else is taken from such a link.
 
 ## Test
 
@@ -22,7 +24,7 @@ Scan history is kept in `%LOCALAPPDATA%\Netsonde\netsonde.db`. Set `NETSONDE_DAT
 cargo test --workspace
 ```
 
-Six engine tests run the installed Nmap against addresses inside this computer (127.0.0.1 to 127.0.0.4), never the network. They are skipped if Nmap is missing.
+Six engine tests run the installed Nmap against addresses inside this computer (127.0.0.1 to 127.0.0.4), never the network. They are skipped if Nmap is missing. One test makes a task in Task Scheduler for a moment and deletes it again.
 
 ## Layout
 

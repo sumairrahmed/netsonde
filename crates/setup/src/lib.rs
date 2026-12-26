@@ -1,7 +1,10 @@
 //! Installs, updates and uninstalls Netsonde. The installer is the program itself with a package behind it: the length
 //! of the program, the licence texts, and a mark at the very end. Nothing is downloaded, and nothing is deleted that
 //! was not put there by an installer.
+pub mod notify;
+pub mod secret;
 mod system;
+pub mod tasks;
 pub mod update;
 
 pub use system::running;
@@ -15,6 +18,8 @@ const PROGRAM: &str = "netsonde.exe";
 const LICENCES: &str = "Licences.txt";
 const PORTABLE: &str = "portable.txt";
 const LINK: &str = "Netsonde.lnk";
+/// The picture in notifications, kept beside the history.
+pub const ICON: &str = "notification.png";
 /// Everything goes into this folder instead, so that the installer can be tried without changing the PC.
 const TRIAL: &str = "NETSONDE_SETUP_TRIAL";
 
@@ -157,6 +162,9 @@ impl Places {
             Some(match fs::rename(&program, &away) { Ok(()) => away, Err(_) => program })
         };
         for link in [self.menu.join(LINK), self.desktop.join(LINK), dir.join(LICENCES)] { if link.exists() { fs::remove_file(link)? } }
+        // Planned scans would start a program that is not there any more.
+        tasks::cancel_all(&dir.join(PROGRAM));
+        notify::forget(&dir.join(PROGRAM));
         // Only goes if nobody else has put anything into it.
         let _ = fs::remove_dir(&dir);
         system::forget(self.hive, &self.key)?;
@@ -166,8 +174,8 @@ impl Places {
 
     /// Deletes the scan history of the person who is signed in, with names, notes and settings.
     pub fn forget(&self) -> Result<(), Fail> {
-        for end in ["", "-journal", "-wal", "-shm"] {
-            match fs::remove_file(self.history.join(format!("netsonde.db{end}"))) { Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(Fail::Other(format!("The scan history could not be deleted: {e}"))), _ => {} }
+        for name in ["netsonde.db", "netsonde.db-journal", "netsonde.db-wal", "netsonde.db-shm", ICON] {
+            match fs::remove_file(self.history.join(name)) { Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(Fail::Other(format!("The scan history could not be deleted: {e}"))), _ => {} }
         }
         let _ = fs::remove_dir(&self.history);
         Ok(())
@@ -299,7 +307,7 @@ mod tests {
         fs::write(dir.join("letter.txt"), "dear").unwrap();
         p.install(&t.package(b"x"), &dir, false).unwrap();
         fs::create_dir_all(p.history()).unwrap();
-        for f in ["netsonde.db", "netsonde.db-wal", "other.txt"] { fs::write(p.history().join(f), "h").unwrap() }
+        for f in ["netsonde.db", "netsonde.db-wal", ICON, "other.txt"] { fs::write(p.history().join(f), "h").unwrap() }
         p.uninstall(&[]).unwrap();
         assert!(fs::read_dir(&dir).unwrap().count() == 1 && p.history().join("netsonde.db").exists());
         p.forget().unwrap();

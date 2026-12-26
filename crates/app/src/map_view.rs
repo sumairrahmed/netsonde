@@ -1,10 +1,10 @@
 //! The map: an open canvas with the router on top and a branch for each kind of device. It can be moved, zoomed and
-//! rearranged. It never draws one device behind another, because on a flat network a scan cannot tell how they are cabled.
+//! rearranged. A scan cannot tell how devices are cabled, so they are only grouped, unless managed switches were asked.
 use crate::{icons::{icon, kind_icon}, theme::{*, px}, view::{Netsonde, text_button, tip}};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use netsonde_core::Kind;
-use netsonde_model::{By, RAIL_Y, ROOT_Y, TILE, branches, layout};
+use netsonde_model::{By, RAIL_Y, ROOT_Y, TILE, branches, cabled, layout, now, when};
 use std::{cell::Cell, collections::HashMap, net::IpAddr, rc::Rc};
 
 const SMALLEST: f32 = 0.2;
@@ -29,6 +29,8 @@ pub struct Map {
     held: Option<Held>,
     /// The mouse went far enough for what is held to follow, so its release is not a click.
     dragged: bool,
+    /// What is said about a device in place of its address: its cable.
+    notes: HashMap<usize, String>,
     /// How far devices were moved from their usual place.
     pub moved: HashMap<IpAddr, (f32, f32)>,
     /// Where the canvas is in the window, and its size, as it was drawn last. In lengths of the design.
@@ -36,7 +38,7 @@ pub struct Map {
 }
 
 impl Default for Map {
-    fn default() -> Self { Self { by: By::default(), zoom: 1., pan: (0., 0.), fit: true, held: None, dragged: false, moved: HashMap::new(), area: Rc::default() } }
+    fn default() -> Self { Self { by: By::default(), zoom: 1., pan: (0., 0.), fit: true, held: None, dragged: false, notes: HashMap::new(), moved: HashMap::new(), area: Rc::default() } }
 }
 
 /// A line to draw, through corners.
@@ -49,7 +51,10 @@ impl Netsonde {
     pub fn load_places(&mut self) {
         self.map.moved = self.store.as_ref().and_then(|s| s.places(&self.target, self.map.by.name()).ok()).unwrap_or_default();
         self.map.fit = true;
+        self.load_cables();
     }
+
+    pub fn fit_map(&mut self) { self.map.fit = true }
 
     fn group_map(&mut self, by: By, cx: &mut Context<Self>) { self.map.by = by; self.load_places(); cx.notify() }
 
@@ -100,7 +105,9 @@ impl Netsonde {
     }
 
     pub fn map_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (root, list) = branches(&self.net, self.map.by);
+        let cables = self.cables.read.as_ref().filter(|_| self.map.by == By::Cable);
+        let (root, list, notes) = match cables { Some(k) => cabled(&self.net, k), None => { let (r, l) = branches(&self.net, self.map.by); (r, l, HashMap::new()) } };
+        self.map.notes = notes;
         let (_, _, w, h) = self.map.area.get();
         let known = w > 0. && h > 0.;
         let room = if known { ((w - LEFT - EDGE_ROOM).max(100.), (h - 2. * EDGE_ROOM - 24.).max(100.)) } else { (900., 640.) };
@@ -155,6 +162,7 @@ impl Netsonde {
         wires.sort_by_key(|w| (w.width > 2., w.color == HOT));
 
         let note = if list.is_empty() { "Only one device was found, so there is nothing to connect it to".to_string() }
+            else if let Some(k) = cables { format!("As {} said, {}", if k.switches.len() == 1 { k.switches[0].name.clone() } else { format!("{} switches", k.switches.len()) }, when(k.at, now())) }
             else { format!("Grouped, not cabled: a scan sees every device one step from the router{}", if quiet && self.live { ". Dashed: still being checked" } else if quiet { ". Dashed: on the network, but did not answer Nmap" } else { "" }) };
         let (area, view) = (self.map.area.clone(), cx.entity().downgrade());
         let ground = canvas(move |bounds, window, _| {
@@ -177,10 +185,10 @@ impl Netsonde {
 
     /// How devices are grouped, for the row of controls above.
     pub fn map_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div().flex().p(px(3.)).gap(px(2.)).border_1().border_color(c(EDGE)).rounded(px(8.)).children(By::ALL.into_iter().map(|by| {
+        div().flex().p(px(3.)).gap(px(2.)).border_1().border_color(c(EDGE)).rounded(px(8.)).children(By::ALL.into_iter().chain([By::Cable]).map(|by| {
             let on = by == self.map.by;
             text_button(by.name(), format!("Group by {}", by.name().to_lowercase())).aria_selected(on).h(px(28.)).px_3().rounded(px(5.)).when(on, |d| d.bg(c(RAISED))).when(!on, |d| d.text_color(c(SOFT)).hover(|s| s.bg(c(PANEL))))
-                .child(by.name()).tooltip(tip(format!("Group devices by {}", by.name().to_lowercase()))).on_click(cx.listener(move |this, _, _, cx| this.group_map(by, cx)))
+                .child(by.name()).tooltip(tip(if by == By::Cable { "Show which switch and port devices are plugged into".into() } else { format!("Group devices by {}", by.name().to_lowercase()) })).on_click(cx.listener(move |this, _, _, cx| this.group_map(by, cx)))
         }))
     }
 
@@ -190,6 +198,7 @@ impl Netsonde {
             .child(tool("map-in", "Zoom in", "zoom-in").on_click(cx.listener(|this, _, _, cx| this.zoom_map(1.25, None, cx))))
             .child(tool("map-out", "Zoom out", "zoom-out").on_click(cx.listener(|this, _, _, cx| this.zoom_map(0.8, None, cx))))
             .child(tool("map-fit", "Show everything", "maximize").on_click(cx.listener(|this, _, _, cx| { this.map.fit = true; cx.notify() })))
+            .when(self.map.by == By::Cable && !self.sample, |d| d.child(tool("map-cables", "Ask the switches again", "network").on_click(cx.listener(|this, _, window, cx| this.open_cables(window, cx)))))
             .when(!self.map.moved.is_empty(), |d| d.child(div().mx(px(6.)).my(px(2.)).h(px(1.)).bg(c(RAISED))).child(tool("map-tidy", "Put devices back in order", "undo-2").on_click(cx.listener(|this, _, _, cx| this.tidy_map(cx))))))
     }
 
@@ -198,7 +207,7 @@ impl Netsonde {
         let (r, z) = (&self.net.rows[i], self.map.zoom);
         let (addr, hot, on) = (r.host.addr, r.hot(), self.selected == Some(r.host.addr));
         let dim = !self.search.is_empty() && !r.host.matches(&self.search);
-        let (name, sub, tone) = (r.host.display_name(), if hot { r.note() } else { addr.to_string() }, if hot { HOT } else { LIME });
+        let (name, sub, tone) = (r.host.display_name(), self.map.notes.get(&i).cloned().unwrap_or_else(|| if hot { r.note() } else { addr.to_string() }), if hot { HOT } else { LIME });
         text_button(("node", i), format!("{name}, {sub}")).aria_selected(on)
             .absolute().left(px(x - TILE / 2. * z)).top(px(y - TILE / 2. * z)).h(px(TILE * z)).gap(px(10. * z)).rounded(px(14. * z)).when(dim, |d| d.opacity(0.25))
             .child(div().size(px(TILE * z)).flex_none().flex().items_center().justify_center().rounded(px(14. * z)).border_2().bg(c(if on { RAISED } else { SELECTED })).border_color(c(if on || hot { tone } else { SELECTED })).hover(|s| s.bg(c(RAISED)))
@@ -207,7 +216,7 @@ impl Netsonde {
                 .child(div().truncate().text_size(px(15. * z)).line_height(px(20. * z)).font_weight(FontWeight::MEDIUM).child(name.clone()))
                 .child(div().truncate().text_size(px(13. * z)).line_height(px(18. * z)).text_color(c(if hot { HOT } else { SOFT })).child(sub.clone()))))
             // What is cut short here, or too small to read, is in the hint.
-            .tooltip(tip(format!("{name}\n{addr}{}", if hot { format!("\n{}", r.note()) } else { String::new() })))
+            .tooltip(tip(format!("{name}\n{addr}{}{}", self.map.notes.get(&i).map(|n| format!("\n{n}")).unwrap_or_default(), if hot { format!("\n{}", r.note()) } else { String::new() })))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
                 this.map.dragged = false;

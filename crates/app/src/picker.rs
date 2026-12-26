@@ -57,7 +57,7 @@ impl Netsonde {
             (self.group, self.changed_only, self.selected, self.port, self.message) = (None, false, None, None, None);
             self.picked.clear();
             self.only = None;
-            if self.running.is_none() { self.lines.clear() }
+            self.lines.clear();
             (self.showing, self.notice) = (None, None);
             self.clear_scans();
             self.clear_scripts();

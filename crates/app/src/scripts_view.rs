@@ -239,7 +239,7 @@ impl Netsonde {
     fn script_blocked(&self, run: &ScriptRun) -> Option<String> {
         let fits = if self.scripts.all { self.scripts.picked().map(|s| &s.fits) } else { None };
         if self.sample { return Some("Start Netsonde without --sample to run this".into()) }
-        if self.running.is_some() { return Some("Wait for what is running to finish, or cancel it".into()) }
+        if self.scripts_must_wait() { return Some("Wait for what is running to finish, or stop it".into()) }
         if self.showing.is_some() { return Some("Go back to the latest scan to run this".into()) }
         if fits == Some(&Fits::Udp) { return Some("It works over UDP, which Netsonde cannot check yet".into()) }
         if fits != Some(&Fits::Network) && run.hosts.is_empty() {
@@ -367,7 +367,7 @@ impl Netsonde {
         let Some(run) = self.script_run(cx) else { return panel.text_color(c(SOFT)).child("Choose a script to see what it does and what it answered").into_any_element() };
         let top = if self.scripts.all { self.script_about(cx) } else { self.check_devices(cx) };
         let blocked = self.script_blocked(&run);
-        let mine = self.running.as_ref().is_some_and(|r| r.job.as_ref().is_some_and(|j| j.run.scripts == run.scripts));
+        let mine = self.here().is_some_and(|r| r.job.as_ref().is_some_and(|j| j.run.scripts == run.scripts));
         let again = if self.scripts.all { self.scripts.runs.iter().any(|r| r.scripts == run.scripts) } else { self.scripts.made.tallies.get(self.scripts.check as usize).is_some_and(|t| t.answered > 0) };
         let label = if mine { "Checking".to_string() } else if run.hosts.is_empty() { if self.scripts.picked().filter(|_| self.scripts.all).is_some_and(|s| s.fits == Fits::Network) { "Run".into() } else { "No devices to run on".into() } } else { format!("{} on {}", if again { "Run again" } else { "Run" }, devices(run.hosts.len())) };
         let outside = self.scripts.all && self.scripts.picked().is_some_and(|s| s.effect() == Effect::Outside);

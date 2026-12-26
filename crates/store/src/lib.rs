@@ -1,10 +1,11 @@
 //! Scan history in one local SQLite file. The original XML is kept, so nothing nmap reported is lost.
 mod sites;
+pub mod import;
 
 pub use rusqlite::Error;
 pub use sites::{Sign, Site};
 use rusqlite::{Connection, Result, params};
-use netsonde_core::{Change, Checked, Expected, Label, Labels, Neighbor, Options, Plan, Profile, Scan, ScanType, Target, parse_xml, read_neighbors, write_neighbors};
+use netsonde_core::{Cabling, Change, Checked, Expected, Label, Labels, Neighbor, Options, Plan, Profile, Scan, ScanType, Target, parse_xml, read_neighbors, write_neighbors, Every, Schedule};
 use std::{collections::HashMap, net::IpAddr, path::{Path, PathBuf}};
 
 pub struct Store(Connection);
@@ -48,6 +49,9 @@ impl Store {
              CREATE TABLE IF NOT EXISTS names(target TEXT PRIMARY KEY, name TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS labels(id INTEGER PRIMARY KEY, target TEXT NOT NULL, addr TEXT NOT NULL, mac TEXT NOT NULL, name TEXT NOT NULL, note TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS places(target TEXT NOT NULL, grouping TEXT NOT NULL, addr TEXT NOT NULL, x REAL NOT NULL, y REAL NOT NULL, PRIMARY KEY(target, grouping, addr));
+             CREATE TABLE IF NOT EXISTS schedules(uid TEXT PRIMARY KEY, target TEXT NOT NULL, name TEXT NOT NULL, options TEXT NOT NULL, every TEXT NOT NULL, at INTEGER NOT NULL, paused INTEGER NOT NULL DEFAULT 0, last INTEGER, result TEXT NOT NULL DEFAULT '');
+             CREATE TABLE IF NOT EXISTS cabling(target TEXT PRIMARY KEY, text TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS switches(target TEXT PRIMARY KEY, addrs TEXT NOT NULL, secret BLOB NOT NULL);
              CREATE TABLE IF NOT EXISTS scan_types(name TEXT PRIMARY KEY COLLATE NOCASE, options TEXT NOT NULL);",
         )?;
         // Files from before network scanning hold scans of this computer only.
@@ -59,7 +63,7 @@ impl Store {
             if name == "took" { add_durations(&c)? }
         }
         c.execute_batch(sites::TABLES)?;
-        c.execute_batch("CREATE INDEX IF NOT EXISTS scans_by_target ON scans(target, id)")?;
+        c.execute_batch("CREATE INDEX IF NOT EXISTS scans_by_time ON scans(target, started, id)")?;
         Ok(Self(c))
     }
 
@@ -84,8 +88,19 @@ impl Store {
     /// The latest `limit` complete scans of one target, up to and including the scan `upto` if given, oldest first.
     /// Rows that no longer parse are skipped. Devices carry the names and notes they have now.
     pub fn recent(&self, target: &Target, upto: Option<i64>, limit: u32) -> Result<Vec<Record>> {
-        let mut q = self.0.prepare("SELECT id, profile, xml, neighbors, options, checked FROM scans WHERE complete = 1 AND target = ?1 AND id <= ?3 ORDER BY id DESC LIMIT ?2")?;
-        let rows = q.query_map(params![target.key(), limit, upto.unwrap_or(i64::MAX)], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, Vec<u8>>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?)))?;
+        // By the time they were made: scans can be added later, from other programs.
+        self.records("complete = 1 AND target = ?1 AND (?3 = 0 OR (started, id) <= (SELECT started, id FROM scans WHERE id = ?3)) ORDER BY started DESC, id DESC LIMIT ?2", target, limit, upto.unwrap_or(0))
+    }
+
+    /// Scans that were stopped before they were finished, the latest first. They are never compared with others.
+    pub fn stopped(&self, target: &Target) -> Result<Vec<Record>> { self.records("complete = 0 AND target = ?1 AND id <= ?3 ORDER BY id LIMIT ?2", target, 50, i64::MAX).map(|mut r| { r.sort_by_key(|r| -r.id); r }) }
+    pub fn stopped_one(&self, target: &Target, id: i64) -> Result<Option<Record>> { self.records("complete = 0 AND target = ?1 AND id = ?3 LIMIT ?2", target, 1, id).map(|mut r| r.pop()) }
+    /// The latest complete scan, to notice when another one was added from outside this window.
+    pub fn newest(&self, target: &Target) -> Result<Option<i64>> { self.0.query_row("SELECT (SELECT id FROM scans WHERE complete = 1 AND target = ?1 ORDER BY started DESC, id DESC LIMIT 1)", [target.key()], |r| r.get(0)) }
+
+    fn records(&self, which: &str, target: &Target, limit: u32, id: i64) -> Result<Vec<Record>> {
+        let mut q = self.0.prepare(&format!("SELECT id, profile, xml, neighbors, options, checked FROM scans WHERE {which}"))?;
+        let rows = q.query_map(params![target.key(), limit, id], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, Vec<u8>>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?)))?;
         let labels = self.labels()?;
         let mut out = Vec::new();
         for row in rows {
@@ -96,16 +111,46 @@ impl Store {
         Ok(out)
     }
 
+    /// What switches said about cables, as it was read last.
+    pub fn cabling(&self, target: &Target) -> Result<Option<Cabling>> {
+        let mut q = self.0.prepare("SELECT text FROM cabling WHERE target = ?1")?;
+        let text = q.query_map([target.key()], |r| r.get::<_, String>(0))?.next().transpose()?;
+        Ok(text.and_then(|t| Cabling::decode(&t)))
+    }
+    pub fn set_cabling(&self, target: &Target, c: &Cabling) -> Result<()> { self.0.execute("INSERT OR REPLACE INTO cabling VALUES (?1, ?2)", params![target.key(), c.encode()]).map(|_| ()) }
+    /// Which switches to ask, with their password. It has to be encrypted already.
+    pub fn switches(&self, target: &Target) -> Result<Option<(String, Vec<u8>)>> {
+        let mut q = self.0.prepare("SELECT addrs, secret FROM switches WHERE target = ?1")?;
+        q.query_map([target.key()], |r| Ok((r.get(0)?, r.get(1)?)))?.next().transpose()
+    }
+    pub fn set_switches(&self, target: &Target, addrs: &str, secret: &[u8]) -> Result<()> { self.0.execute("INSERT OR REPLACE INTO switches VALUES (?1, ?2, ?3)", params![target.key(), addrs, secret]).map(|_| ()) }
+
+    pub fn schedules(&self) -> Result<Vec<Schedule>> {
+        let mut q = self.0.prepare("SELECT uid, target, name, options, every, at, paused, last, result FROM schedules ORDER BY rowid")?;
+        let rows = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, u16>(5)?, r.get::<_, bool>(6)?, r.get::<_, Option<i64>>(7)?, r.get::<_, String>(8)?)))?;
+        let mut all = vec![];
+        for row in rows { let (uid, target, name, stored, every, at, paused, last, result) = row?; if let (Some(target), Some(options), Some(every)) = (Target::from_key(&target), Options::decode(&stored), Every::decode(&every)) { all.push(Schedule { uid, target, name, options, every, at, paused, last, result }) } }
+        Ok(all)
+    }
+    /// Adds it, or changes the one with the same `uid`.
+    pub fn set_schedule(&self, s: &Schedule) -> Result<()> {
+        self.0.execute("INSERT INTO schedules(uid, target, name, options, every, at, paused, last, result) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT(uid) DO UPDATE SET target = ?2, name = ?3, options = ?4, every = ?5, at = ?6, paused = ?7, last = ?8, result = ?9",
+            params![s.uid, s.target.key(), s.name, s.options.encode(), s.every.encode(), s.at, s.paused, s.last, s.result]).map(|_| ())
+    }
+    /// Notes how it went, without touching what the person may be changing in the window.
+    pub fn schedule_ran(&self, uid: &str, at: i64, result: &str) -> Result<()> { self.0.execute("UPDATE schedules SET last = ?2, result = ?3 WHERE uid = ?1", params![uid, at, result]).map(|_| ()) }
+    pub fn delete_schedule(&self, uid: &str) -> Result<()> { self.0.execute("DELETE FROM schedules WHERE uid = ?1", [uid]).map(|_| ()) }
+
     /// Everything scanned so far with the time of its latest scan, the most recent first.
     pub fn targets(&self) -> Result<Vec<(Target, i64)>> {
-        let mut q = self.0.prepare("SELECT target, max(started) FROM scans WHERE complete = 1 GROUP BY target ORDER BY max(id) DESC")?;
+        let mut q = self.0.prepare("SELECT target, max(started) FROM scans WHERE complete = 1 GROUP BY target ORDER BY max(started) DESC, max(id) DESC")?;
         let rows = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))?;
         Ok(rows.flatten().filter_map(|(t, at)| Some((Target::from_key(&t)?, at))).collect())
     }
 
     /// The latest scan of each kind made of one target, the most recent first.
     pub fn runs(&self, target: &Target) -> Result<Vec<Run>> {
-        let mut q = self.0.prepare("SELECT options, profile, started, took FROM scans WHERE complete = 1 AND target = ?1 ORDER BY id DESC LIMIT 500")?;
+        let mut q = self.0.prepare("SELECT options, profile, started, took FROM scans WHERE complete = 1 AND target = ?1 ORDER BY started DESC, id DESC LIMIT 500")?;
         let rows = q.query_map([target.key()], |r| Ok(Run { options: options(&r.get::<_, String>(0)?, &r.get::<_, String>(1)?), started: r.get(2)?, took: r.get(3)? }))?;
         let mut out: Vec<Run> = vec![];
         for run in rows { let run = run?; if !out.iter().any(|o| o.options == run.options) { out.push(run) } }
@@ -159,16 +204,16 @@ impl Store {
 
     /// Id and start of every scan of a target, oldest first.
     pub fn starts(&self, target: &Target) -> Result<Vec<(i64, i64)>> {
-        self.0.prepare("SELECT id, started FROM scans WHERE complete = 1 AND target = ?1 ORDER BY id")?.query_map([target.key()], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+        self.0.prepare("SELECT id, started FROM scans WHERE complete = 1 AND target = ?1 ORDER BY started, id")?.query_map([target.key()], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
     }
 
     /// Removes every scan of a target before this one, for good.
-    pub fn delete_before(&self, target: &Target, scan_id: i64) -> Result<usize> { self.0.execute("DELETE FROM scans WHERE target = ?1 AND id < ?2", params![target.key(), scan_id]) }
+    pub fn delete_before(&self, target: &Target, scan_id: i64) -> Result<usize> { self.0.execute("DELETE FROM scans WHERE target = ?1 AND (started, id) < (SELECT started, id FROM scans WHERE id = ?2)", params![target.key(), scan_id]) }
 
     /// Removes every scan of a target, the marks made on them and what scripts reported, for good. Its name stays, and so do those of its devices.
     pub fn forget(&self, target: &Target) -> Result<()> {
         let all = self.0.unchecked_transaction()?;
-        for table in ["scans", "script_runs", "places"] { all.execute(&format!("DELETE FROM {table} WHERE target = ?1"), [target.key()])?; }
+        for table in ["scans", "script_runs", "places", "cabling", "switches"] { all.execute(&format!("DELETE FROM {table} WHERE target = ?1"), [target.key()])?; }
         all.commit()
     }
 
@@ -287,6 +332,7 @@ fn add_durations(c: &Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use netsonde_core::PortId;
     fn quick(target: &Target) -> Plan { Plan { target: target.clone(), exclude: None, options: Profile::Quick.options() } }
 
     #[test] fn keeps_what_scripts_reported() {
@@ -313,9 +359,9 @@ mod tests {
         let xml = |t| format!("<nmaprun start='{t}'><host><address addr='127.0.0.1'/></host><runstats><finished exit='success'/></runstats></nmaprun>").into_bytes();
         for (t, at) in [(&a, 1), (&b, 2), (&b, 3), (&a, 4), (&b, 5)] { s.save(&quick(t), &parse_xml(&xml(at)).unwrap(), "Quick", &xml(at), &[]).unwrap(); }
         let pc: IpAddr = "127.0.0.1".parse().unwrap();
-        s.set_expected(&[(2, pc, vec![Change::Gone, Change::Opened(80)])]).unwrap();
+        s.set_expected(&[(2, pc, vec![Change::Gone, Change::Opened(PortId::tcp(80))])]).unwrap();
         s.move_gone(&[(2, pc, 5)]).unwrap();
-        assert!(!s.expected(2).unwrap().has(pc, Change::Gone) && s.expected(2).unwrap().has(pc, Change::Opened(80)) && s.expected(5).unwrap().has(pc, Change::Gone));
+        assert!(!s.expected(2).unwrap().has(pc, Change::Gone) && s.expected(2).unwrap().has(pc, Change::Opened(PortId::tcp(80))) && s.expected(5).unwrap().has(pc, Change::Gone));
         assert_eq!(s.delete_before(&b, 3).unwrap(), 1);
         assert_eq!((s.starts(&a).unwrap(), s.starts(&b).unwrap()), (vec![(1, 1), (4, 4)], vec![(3, 3), (5, 5)]));
         s.add_script_run(&b, &ScriptRecord { at: 1, scripts: vec!["a".into()], args: String::new(), hosts: vec![pc], xml: vec![] }).unwrap();
@@ -379,7 +425,7 @@ mod tests {
         }
         let s = Store::open(&path).unwrap();
         assert_eq!(s.recent(&t0, None, 2).unwrap().iter().map(|r| r.scan.started).collect::<Vec<_>>(), [2, 3]);
-        let (web, ssh) = (Change::Opened(80), Change::Closed(22));
+        let (web, ssh) = (Change::Opened(PortId::tcp(80)), Change::Closed(PortId::tcp(22)));
         assert!(s.expected(3).unwrap().has(pc, web), "a mark on the whole device, from an older file");
         s.set_expected(&[(3, pc, vec![web, Change::Gone, Change::NewDevice])]).unwrap();
         let e = s.expected(3).unwrap();
@@ -414,7 +460,7 @@ mod tests {
         assert_eq!(s.targets().unwrap(), [(net.clone(), 7), (pc, 5)]);
         // What was found out about ports before nmap ran is part of the scan.
         let mut scan = parse_xml(xml).unwrap();
-        scan.add_checked(Checked { began: 3, ports: netsonde_core::Coverage(vec![(1, 100)]), devices: [([10, 0, 0, 1].into(), vec![80]), ([10, 0, 0, 9].into(), vec![])].into() });
+        scan.add_checked(Checked { began: 13, ports: netsonde_core::Coverage(vec![(1, 100)]), devices: [([10, 0, 0, 1].into(), vec![80]), ([10, 0, 0, 9].into(), vec![])].into() });
         s.save(&quick(&net), &scan, "Quick", xml, &[]).unwrap();
         assert_eq!(s.recent(&net, None, 1).unwrap()[0].scan, scan);
     }
@@ -439,5 +485,38 @@ mod tests {
         assert_eq!(s.scan_types().unwrap(), [mine]);
         s.delete_scan_type("Web").unwrap();
         assert!(s.scan_types().unwrap().is_empty());
+    }
+
+    #[test] fn stopped_scans_and_schedules_are_kept_apart() {
+        let s = Store::in_memory().unwrap();
+        let t = Target::parse("10.0.0.0/24").unwrap();
+        let plan = Plan { target: t.clone(), exclude: None, options: Profile::Quick.options() };
+        let mut part = parse_xml(b"<nmaprun start=\"70\"></nmaprun>").unwrap();
+        part.hosts.push(netsonde_core::Host::new([10, 0, 0, 4].into()));
+        let near = [Neighbor { addr: [10, 0, 0, 4].into(), mac: "AC:00:00:00:00:09".into(), vendor: String::new(), role: netsonde_core::Role::Device, clues: vec![] }];
+        let id = s.save(&plan, &part, "Quick sweep", b"<nmaprun start=\"70\"></nmaprun>", &near).unwrap();
+        assert!(s.recent(&t, None, 9).unwrap().is_empty() && s.count(&t).unwrap() == 0 && s.newest(&t).unwrap().is_none());
+        assert_eq!(s.stopped(&t).unwrap().iter().map(|r| (r.id, r.scan.started, r.scan.hosts.len())).collect::<Vec<_>>(), [(id, 70, 1)]);
+        assert!(s.stopped_one(&t, id).unwrap().is_some() && s.stopped_one(&t, id + 1).unwrap().is_none());
+        let mut plan = Schedule { uid: "0123456789abcdef".into(), target: t.at(3), name: "Quick sweep".into(), options: Profile::Quick.options(), every: Every::Week(2), at: 450, paused: false, last: None, result: String::new() };
+        s.set_schedule(&plan).unwrap();
+        assert_eq!(s.schedules().unwrap(), [plan.clone()]);
+        s.schedule_ran(&plan.uid, 99, "No change").unwrap();
+        (plan.last, plan.result, plan.paused) = (Some(99), "No change".into(), true);
+        s.set_schedule(&plan).unwrap();
+        assert_eq!(s.schedules().unwrap(), [plan.clone()]);
+        s.delete_schedule(&plan.uid).unwrap();
+        assert!(s.schedules().unwrap().is_empty());
+    }
+
+    #[test] fn cabling_goes_with_the_history() {
+        let s = Store::in_memory().unwrap();
+        let t = Target::parse("10.0.0.0/24").unwrap();
+        let c = Cabling { at: 5, switches: vec![] };
+        s.set_cabling(&t, &c).unwrap();
+        s.set_switches(&t, "10.0.0.2", &[1, 2]).unwrap();
+        assert_eq!((s.cabling(&t).unwrap(), s.switches(&t).unwrap(), s.cabling(&t.clone().at(2)).unwrap()), (Some(c), Some(("10.0.0.2".into(), vec![1, 2])), None));
+        s.forget(&t).unwrap();
+        assert!(s.cabling(&t).unwrap().is_none() && s.switches(&t).unwrap().is_none());
     }
 }

@@ -60,7 +60,7 @@ impl Netsonde {
     }
 
     fn get_update(&mut self, who: For, cx: &mut Context<Self>) {
-        let Some(release) = self.updates.found.clone().filter(|_| self.updates.getting.is_none() && self.running.is_none()) else { return };
+        let Some(release) = self.updates.found.clone().filter(|_| self.updates.getting.is_none() && !self.busy()) else { return };
         let (done, all, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
         self.updates.getting = Some(Getting { done: done.clone(), all: all.clone(), stop: stop.clone() });
         self.updates.error = None;
@@ -72,7 +72,7 @@ impl Netsonde {
                 let stopped = this.updates.getting.take().is_some_and(|g| g.stop.load(Ordering::Relaxed));
                 match result {
                     // A scan started meanwhile would be lost.
-                    Ok(_) if this.running.is_some() => this.updates.error = Some("A scan is running. Update again once it is finished".into()),
+                    Ok(_) if this.busy() => this.updates.error = Some("A scan is running. Update again once it is finished".into()),
                     Ok(setup) if !stopped => match update::hand_over(&setup, who) { Ok(()) => cx.quit(), Err(e) => this.updates.error = Some(e) },
                     Err(e) if !stopped => this.updates.error = Some(e),
                     _ => {}
@@ -105,7 +105,7 @@ impl Netsonde {
     pub fn update_settings(&self, tick: AnyElement, cx: &mut Context<Self>) -> Div {
         let u = &self.updates;
         let plain = |id: &'static str, name: &'static str| text_button(id, name).flex_none().h(px(36.)).px_3().border_1().border_color(c(EDGE)).rounded(px(8.)).hover(|s| s.bg(c(SELECTED))).child(name);
-        let busy = self.running.is_some();
+        let busy = self.busy();
         let card = u.found.as_ref().map(|r| {
             let page = r.page.clone();
             let news = plain("update-page", if installed().is_some() { "What is new" } else { "Open the download page" }).on_click(move |_, _, cx| cx.open_url(&page));

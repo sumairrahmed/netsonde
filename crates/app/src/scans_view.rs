@@ -16,6 +16,8 @@ pub struct Scans {
     /// Oldest first; the screen shows them the other way round.
     pub list: Vec<Past>,
     pub total: usize,
+    /// Those stopped before they were finished, the latest first.
+    stopped: Vec<Part>,
     /// How each was scanned, to scan again the same way.
     options: HashMap<i64, Options>,
     pub picked: Option<i64>,
@@ -47,7 +49,7 @@ fn read(path: &std::path::Path, target: &netsonde_core::Target, rules: &Rules, k
         let first = keep.first(&starts.iter().map(|s| s.1).collect::<Vec<_>>(), waiting, now());
         let stays = Keep::stays(first);
         if tidy && stays > 0 { store.delete_before(target, starts[stays].0).map_err(|e| e.to_string())?; }
-        let at = starts.get(first).and_then(|s| marks.iter().position(|m| m.0 >= s.0)).unwrap_or(0);
+        let at = starts.get(first).and_then(|s| marks.iter().position(|m| m.0 == s.0)).unwrap_or(0);
         if at > log.first { log = Log::new(&scans, &marks, scans.len() - at, rules) }
     }
     let mut list = past(&scans, about, rules);
@@ -56,6 +58,9 @@ fn read(path: &std::path::Path, target: &netsonde_core::Target, rules: &Rules, k
     let total = store.count(target).map_err(|e| e.to_string())?;
     Ok((list, options, log, total))
 }
+
+/// A scan that was stopped, for the list.
+struct Part { id: i64, started: i64, profile: String, devices: usize, options: Options }
 
 impl Netsonde {
     /// Reads the list away from the window's thread, because old scans have to be compared again.
@@ -74,6 +79,7 @@ impl Netsonde {
             }
             return self.pick_default(cx);
         }
+        self.scans.stopped = self.store.as_ref().and_then(|s| s.stopped(&self.target).ok()).unwrap_or_default().into_iter().map(|r| Part { id: r.id, started: r.scan.started, profile: r.profile, devices: r.scan.hosts.len(), options: r.options }).collect();
         let Some(path) = self.store.as_ref().and_then(|s| s.path()) else { return };
         self.scans.request += 1;
         self.scans.loading = true;
@@ -95,8 +101,8 @@ impl Netsonde {
     }
 
     fn pick_default(&mut self, cx: &mut Context<Self>) {
-        let has = |id: Option<i64>| id.filter(|id| self.scans.list.iter().any(|p| p.id == *id));
-        self.scans.picked = has(self.scans.picked).or(has(self.showing)).or(self.scans.list.last().map(|p| p.id));
+        let has = |id: Option<i64>| id.filter(|id| self.scans.list.iter().any(|p| p.id == *id) || self.scans.stopped.iter().any(|p| p.id == *id));
+        self.scans.picked = has(self.scans.picked).or(has(self.showing)).or(self.scans.list.last().map(|p| p.id)).or(self.scans.stopped.first().map(|p| p.id));
         cx.notify();
     }
 
@@ -130,6 +136,7 @@ impl Netsonde {
             self.message = Some(format!("The scan could not be deleted: {e}"));
             return cx.notify();
         }
+        self.scans.stopped.retain(|p| p.id != id);
         // The one next to it takes its place, the newer if there is one.
         let list = &mut self.scans.list;
         if let Some(i) = list.iter().position(|p| p.id == id) {
@@ -163,15 +170,16 @@ impl Netsonde {
     }
 
     pub fn scans_table(&self, cx: &mut Context<Self>) -> AnyElement {
-        if self.scans.list.is_empty() {
-            return div().flex_1().text_color(c(SOFT)).child(if self.scans.loading { "Reading past scans" } else { "No scans are kept for this target" }).into_any_element();
+        if self.scans.list.is_empty() && self.scans.stopped.is_empty() {
+            return div().flex_1().text_color(c(SOFT)).child(if self.scans.loading { "Reading past scans".to_string() } else { format!("{} has no finished scans yet", self.name_of(&self.target)) }).into_any_element();
         }
         let head = |w: f32, name: &'static str| div().w(relative(w)).flex_none().pr_2().truncate().child(name);
         let n = self.scans.list.len();
+        let rows = n + self.scans.stopped.len();
         div().flex_1().min_h_0().flex().flex_col()
             .child(div().flex_none().h(px(36.)).px_4().flex().items_center().text_color(c(SOFT)).border_b_1().border_color(c(LINE))
                 .child(head(0.37, "Scan")).child(head(0.13, "Devices")).child(head(0.16, "Open ports")).child(head(0.18, "Changes")).child(head(0.16, "Took")))
-            .child(div().flex_1().min_h_0().relative().child(uniform_list("scans", n, cx.processor(|this, range: Range<usize>, _, cx| range.map(|n| this.scan_row(n, cx)).collect::<Vec<_>>())).track_scroll(&self.scans.scroll).size_full())
+            .child(div().flex_1().min_h_0().relative().child(uniform_list("scans", rows, cx.processor(|this, range: Range<usize>, _, cx| range.map(|n| this.scan_row(n, cx)).collect::<Vec<_>>())).track_scroll(&self.scans.scroll).size_full())
                 .vertical_scrollbar(&self.scans.scroll))
             .when(self.scans.total > n && !self.scans.loading, |d| d.child(div().flex_none().py_2().text_color(c(SOFT)).child(if n == LISTED { format!("The latest {LISTED} of {} scans", self.scans.total) } else {
                 format!("{} not shown, because of what you chose to keep in Settings", match self.scans.total - n { 1 => "1 older scan is".into(), more => format!("{more} older scans are") })
@@ -179,8 +187,33 @@ impl Netsonde {
             .into_any_element()
     }
 
+    /// Which scan is in this row, the latest first: one of the finished ones, or one that was stopped.
+    fn in_row(&self, n: usize) -> Result<usize, usize> {
+        let (done, part) = (&self.scans.list, &self.scans.stopped);
+        let (mut d, mut p) = (0, 0);
+        loop {
+            let stopped = match (done.len().checked_sub(d + 1).map(|i| (done[i].started, done[i].id)), part.get(p).map(|x| (x.started, x.id))) { (Some(a), Some(b)) => b > a, (None, _) => true, (_, None) => false };
+            if d + p == n { return if stopped { Err(p.min(part.len().saturating_sub(1))) } else { Ok(d) } }
+            if stopped { p += 1 } else { d += 1 }
+        }
+    }
+
+    fn stopped_row(&self, p: &Part, cx: &mut Context<Self>) -> AnyElement {
+        let (id, on) = (p.id, self.scans.picked == Some(p.id));
+        let title = capital(when(p.started, now()));
+        let cell = |w: f32| div().w(relative(w)).flex_none().pr_2().truncate();
+        div().id(("scan", id as usize)).role(Role::Row).aria_label(format!("{title}, {}, stopped, {} devices", p.profile, p.devices)).aria_selected(on).tab_index(0)
+            .h(px(49.)).w_full().px_4().flex().items_center().border_b_1().border_color(c(LINE)).cursor_pointer()
+            .when(on, |d| d.bg(c(SELECTED))).when(!on, |d| d.hover(|s| s.bg(c(PANEL)))).focus_visible(|s| s.bg(c(RAISED)))
+            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| if e.click_count() == 2 { this.open_scan(id, None, cx) } else { this.pick_scan(id, cx) }))
+            .child(cell(0.37).child(div().truncate().font_weight(FontWeight::MEDIUM).text_color(c(SOFT)).child(title)).child(div().truncate().text_size(px(13.)).line_height(px(16.)).text_color(c(SOFT)).child(p.profile.clone())))
+            .child(cell(0.13).text_color(c(SOFT)).child(crate::view::thousands(p.devices))).child(cell(0.16)).child(cell(0.34).text_color(c(SOFT)).child("Stopped, not compared"))
+            .into_any_element()
+    }
+
     fn scan_row(&self, n: usize, cx: &mut Context<Self>) -> AnyElement {
-        let last = self.scans.list.len() - 1;
+        let last = self.scans.list.len().saturating_sub(1);
+        let n = match self.in_row(n) { Ok(n) => n, Err(i) => return self.scans.stopped.get(i).map_or_else(|| div().into_any_element(), |p| self.stopped_row(p, cx)) };
         let p = &self.scans.list[last - n];
         let (id, on) = (p.id, self.scans.picked == Some(p.id));
         let title = capital(when(p.started, now()));
@@ -202,7 +235,8 @@ impl Netsonde {
     pub fn scan_details(&self, cx: &mut Context<Self>) -> AnyElement {
         let panel = div().id("scan-details").w(px(304.)).flex_none().h_full().bg(c(PANEL)).overflow_y_scroll();
         let Some(p) = self.scans.list.iter().find(|p| Some(p.id) == self.scans.picked) else {
-            return panel.p_6().text_color(c(SOFT)).child("What a scan found appears here").into_any_element();
+            let Some(p) = self.scans.stopped.iter().find(|p| Some(p.id) == self.scans.picked) else { return panel.p_6().text_color(c(SOFT)).child("What a scan found appears here").into_any_element() };
+            return panel.child(self.stopped_details(p, cx)).into_any_element();
         };
         let (id, started, hot) = (p.id, p.started, p.to_review > 0);
         let fact = |name: &'static str, value: String| div().flex().gap_3().child(div().w(px(88.)).flex_none().text_color(c(SOFT)).child(name)).child(div().flex_1().min_w_0().child(value));
@@ -215,7 +249,7 @@ impl Netsonde {
         };
         let made_up = self.sample.then_some("Not available with sample data");
         let away = self.away(&self.target);
-        let busy = made_up.or(self.running.is_some().then_some("A scan is already running")).or(away.is_some().then_some("Connect to that network first"));
+        let busy = made_up.or(away.is_some().then_some("Connect to that network first"));
         let again = self.scans.options.get(&p.id).map(|o| ScanType { name: p.profile.clone(), options: o.clone() });
         let rows = p.changed.iter().map(|(name, addr, note, hot)| (name, *addr, note.clone(), *hot, self.sample)).chain(p.gone.iter().map(|(name, addr)| (name, *addr, "Gone".to_string(), false, true)));
         const MOST: usize = 8;
@@ -236,7 +270,7 @@ impl Netsonde {
             .child(rule().pt_4().flex().flex_col().gap_2()
                 .child(fact("Devices", if p.unchecked > 0 { format!("{}, {} not checked", crate::view::thousands(p.devices), crate::view::thousands(p.unchecked)) } else { crate::view::thousands(p.devices) }))
                 .when(p.ports_checked > 0, |d| d.child(fact("Open ports", crate::view::thousands(p.open_ports))))
-                .child(fact("Looked at", match p.ports_checked { 0 => "Devices only, no ports".into(), 1 => "1 port per device".into(), n => format!("{} ports per device", crate::view::thousands(n.min(65_535))) }))
+                .child(fact("Looked at", match p.ports_checked { 0 => "Devices only, no ports".into(), 1 => "1 port per device".into(), n => format!("{} ports per device", crate::view::thousands(n.min(65_535))) } + &if p.udp_checked > 0 { format!(", and {} over UDP", p.udp_checked) } else { String::new() }))
                 .child(fact("Took", p.took.map(duration).unwrap_or("Unknown".into())))
                 .when(!p.nmap_version.is_empty(), |d| d.child(fact("Nmap", p.nmap_version.clone()))))
             .when_some(p.command.clone(), |d, command| d.child(rule().pt_4().child(div().font_family(MONO).text_size(px(13.)).text_color(c(SOFT)).flex().flex_wrap()
@@ -258,13 +292,26 @@ impl Netsonde {
             .into_any_element()
     }
 
+    fn stopped_details(&self, p: &Part, cx: &mut Context<Self>) -> Div {
+        let (id, again) = (p.id, ScanType { name: p.profile.clone(), options: p.options.clone() });
+        let action = |id: &'static str, name: &'static str, glyph: &'static str| text_button(id, name).h(px(40.)).gap_3().rounded(px(6.)).child(icon(glyph, 18., SOFT)).child(name);
+        let away = self.away(&self.target);
+        div().p_6().pt_5().flex().flex_col()
+            .child(div().flex().items_center().gap_4().child(icon("radar", 36., SOFT)).child(div().min_w_0().child(div().text_size(px(20.)).line_height(px(24.)).font_weight(FontWeight::MEDIUM).child(capital(when(p.started, now())))).child(div().text_color(c(SOFT)).child(p.profile.clone()))))
+            .child(div().mt_4().text_size(px(15.)).line_height(px(22.)).text_color(c(SOFT)).child(format!("Stopped before it was finished, with {} found. It is not compared with other scans, and they are not compared with it", if p.devices == 1 { "1 device".into() } else { format!("{} devices", crate::view::thousands(p.devices)) })))
+            .child(div().mt_5().border_t_1().border_color(c(RAISED)).pt_2().flex().flex_col()
+                .child(action("open", "Open results", "monitor").on_click(cx.listener(move |this, _, _, cx| this.open_scan(id, None, cx))))
+                .child(action("again", "Scan again", "radar").when_some(away.clone(), |d, why| d.text_color(c(OFF)).cursor_default().tooltip(tip(why))).when(away.is_none(), |d| d.on_click(cx.listener(move |this, _, _, cx| this.scan(again.clone(), cx)))))
+                .child(action("delete", "Delete scan", "trash").on_click(cx.listener(move |this, _, _, cx| this.delete_scan(id, cx)))))
+    }
+
     /// Says that what is on screen is not the latest scan.
     pub fn earlier_notice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         self.showing?;
         let at = when(self.net.started?, now());
         Some(div().flex_none().h(px(44.)).pl_4().pr_2().flex().items_center().gap_3().rounded(px(8.)).bg(c(SELECTED))
-            .child(icon("history", 18., TEXT)).child(div().flex_1().min_w_0().truncate().child(format!("Results from {at}, not the latest scan")))
-            .child(text_button("latest", "Show the latest scan").flex_none().h(px(28.)).px_3().rounded(px(6.)).bg(c(RAISED)).hover(|s| s.bg(c(EDGE))).child("Show latest").on_click(cx.listener(|this, _, _, cx| this.show_scan(None, cx)))))
+            .child(icon("history", 18., TEXT)).child(div().flex_1().min_w_0().truncate().child(if self.stopped { format!("Results from {at}, from a scan that was stopped. Nothing was compared") } else { format!("Results from {at}, not the latest scan") }))
+            .when(self.scans.total > 0, |d| d.child(text_button("latest", "Show the latest scan").flex_none().h(px(28.)).px_3().rounded(px(6.)).bg(c(RAISED)).hover(|s| s.bg(c(EDGE))).child("Show latest").on_click(cx.listener(|this, _, _, cx| this.show_scan(None, cx))))))
     }
 
     pub fn on_scans(&self) -> bool { self.view == View::Scans }

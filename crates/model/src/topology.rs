@@ -1,14 +1,19 @@
 //! The map: the router on top, and under it a branch for each kind of device. Where things go is worked out here, without
 //! drawing anything. A scan sees every device one step from the router, so the branches are groups and not cables.
 use crate::{GROUPS, Network};
-use netsonde_core::{Host, Kind, brand};
+use netsonde_core::{Cabling, Host, Kind, brand};
+use std::{collections::HashMap, net::IpAddr};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum By { #[default] Type, Vendor, System }
+pub enum By { #[default] Type, Vendor, System,
+    /// By the switch they are plugged into, if switches were asked.
+    Cable,
+}
 
 impl By {
+    /// The groupings that need nothing but a scan.
     pub const ALL: [By; 3] = [By::Type, By::Vendor, By::System];
-    pub fn name(self) -> &'static str { match self { By::Type => "Type", By::Vendor => "Vendor", By::System => "System" } }
+    pub fn name(self) -> &'static str { match self { By::Type => "Type", By::Vendor => "Vendor", By::System => "System", By::Cable => "Cables" } }
 }
 
 /// Branches side by side. More than this is a list and not a map, so the smallest ones are put together.
@@ -50,7 +55,7 @@ pub fn branches(net: &Network, by: By) -> (Option<usize>, Vec<Branch>) {
     let mut list: Vec<(String, Vec<usize>)> = vec![];
     let mut at = std::collections::HashMap::new();
     for (i, r) in net.rows.iter().enumerate().filter(|(i, _)| Some(*i) != root) {
-        let name = match by { By::Type => r.host.kind.group().to_string(), By::Vendor => vendor(&r.host), By::System => system(&r.host) };
+        let name = match by { By::Type => r.host.kind.group().to_string(), By::Vendor => vendor(&r.host), By::System => system(&r.host), By::Cable => String::new() };
         let k = *at.entry(name.clone()).or_insert_with(|| { list.push((name, vec![])); list.len() - 1 });
         list[k].1.push(i);
     }
@@ -79,6 +84,38 @@ pub fn branches(net: &Network, by: By) -> (Option<usize>, Vec<Branch>) {
         Branch { name, rows, more, changed }
     }).collect();
     (root, list)
+}
+
+const LOOSE: &str = "On no switch";
+
+/// A branch for each switch, with the devices plugged into it in the order of its ports, and what there is to say about
+/// the cable of each. The last branch is for devices that no switch sees.
+pub fn cabled(net: &Network, c: &Cabling) -> (Option<usize>, Vec<Branch>, HashMap<usize, String>) {
+    let root = net.rows.iter().position(|r| r.host.kind == Kind::Router);
+    let mut notes = HashMap::new();
+    let mut on: Vec<Vec<(usize, usize)>> = vec![vec![]; c.switches.len()];
+    let mut loose = vec![];
+    for (i, r) in net.rows.iter().enumerate() {
+        let is_switch = c.switches.iter().position(|s| IpAddr::V4(s.addr) == r.host.addr);
+        let cable = r.host.mac.as_deref().and_then(|m| c.find(&m.to_uppercase()));
+        if let Some(x) = cable {
+            let j = &c.switches[x.switch].jacks[x.jack];
+            // One cable can carry several devices, and then there is something in between that was not asked.
+            notes.insert(i, if x.shared > 1 { format!("Port {}, with {} more", j.name, x.shared - 1) } else { format!("Port {}", j.name) });
+        }
+        if let Some(s) = is_switch {
+            let up = (0..c.switches[s].jacks.len()).find_map(|j| Some((j, c.leads_to(s, j)?)));
+            notes.insert(i, up.map_or_else(|| "The switch itself".into(), |(j, o)| format!("Port {} to {}", c.switches[s].jacks[j].name, c.switches[o].name)));
+            // Before everything that hangs on it.
+            on[s].push((0, i));
+        } else if Some(i) == root { if let (Some(x), Some(n)) = (cable, notes.get_mut(&i)) { *n = format!("{n} of {}", c.switches[x.switch].name) } }
+        else if let Some(x) = cable { on[x.switch].push((x.jack + 1, i)) } else { loose.push(i) }
+    }
+    let each = each(net.rows.len()).max(12);
+    let cut = |name: String, mut rows: Vec<usize>| { let changed = rows.iter().filter(|&&i| net.rows[i].hot()).count(); let more = if rows.len() > each { rows.split_off(each - 1) } else { vec![] }; Branch { name, rows, more, changed } };
+    let mut list: Vec<Branch> = on.into_iter().zip(&c.switches).filter(|(v, _)| !v.is_empty()).map(|(mut v, s)| { v.sort(); cut(s.name.clone(), v.into_iter().map(|x| x.1).collect()) }).collect();
+    if !loose.is_empty() { list.push(cut(LOOSE.into(), loose)) }
+    (root, list, notes)
 }
 
 /// Measures of the drawing at its usual size.
@@ -159,6 +196,23 @@ mod tests {
         // The one that changed is drawn even in a crowd.
         let big = sample::network(10_000);
         for b in branches(&big, By::Type).1 { let hot = |l: &[usize]| l.iter().filter(|&&i| big.rows[i].hot()).count(); assert!(hot(&b.more) == 0 || hot(&b.rows) == each(10_000) - 1) }
+    }
+
+    #[test] fn shows_devices_on_the_ports_of_their_switch() {
+        use netsonde_core::{Jack, Switch};
+        let mut net = sample::network(22);
+        for (i, r) in net.rows.iter_mut().enumerate() { r.host.mac = Some(format!("02:00:00:00:00:{i:02x}")) }
+        let root = net.rows.iter().position(|r| r.host.kind == Kind::Router).unwrap();
+        let mac = |i: usize| format!("02:00:00:00:00:{i:02X}");
+        let IpAddr::V4(at) = net.rows[1].host.addr else { panic!() };
+        assert_ne!(root, 1);
+        let jack = |name: &str, macs: Vec<String>| Jack { name: name.into(), macs, ..Default::default() };
+        let c = Cabling { at: 0, switches: vec![Switch { addr: at, name: "sw-1".into(), about: String::new(), own: vec![mac(1)], jacks: vec![jack("1", vec![mac(root)]), jack("2", vec![mac(9)]), jack("3", vec![mac(4), mac(5)])] }] };
+        let (r, list, notes) = cabled(&net, &c);
+        assert_eq!((r, list.len(), list[0].name.as_str(), &list[0].rows, list[1].name.as_str()), (Some(root), 2, "sw-1", &vec![1, 9, 4, 5], LOOSE));
+        assert_eq!([&notes[&root], &notes[&9], &notes[&4], &notes[&1]], ["Port 1 of sw-1", "Port 2", "Port 3, with 1 more", "The switch itself"]);
+        let all: usize = list.iter().map(Branch::count).sum();
+        assert_eq!(all, net.rows.len() - 1, "every device once");
     }
 
     #[test] fn nothing_is_drawn_on_top_of_something_else() {

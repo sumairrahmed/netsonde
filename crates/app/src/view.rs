@@ -1,31 +1,18 @@
-use crate::{changes_view::Changes, frame, new_scan_view::Draft, picker, reports_view::Reports, scans_view::Scans, scripts_view::{ScriptJob, Scripts}, settings_view::Prefs, icons::{icon, kind_icon}, label_view::Writing, map_view::Map, networks::recognise, theme::{*, px}};
+use crate::{cables_view::Cables, changes_view::Changes, frame, import_view::Import, jobs::{Closing, Jobs}, new_scan_view::Draft, picker, reports_view::Reports, scans_view::Scans, scripts_view::Scripts, settings_view::Prefs, icons::{icon, kind_icon}, label_view::Writing, map_view::Map, networks::recognise, theme::{*, px}};
 use gpui_kit::component::{button::Button, input::{Input, InputEvent, InputState}, menu::{DropdownMenu as _, PopupMenuItem}, scroll::ScrollableElement as _, tooltip::Tooltip};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use netsonde_core::{COMPARED, Change, Expected, Labels, Plan, Profile, Scan, ScanType, Target, display_command};
-use netsonde_engine::{Event, LocalNet, ScanHandle, find_nmap, load_vendors, local_networks, start, start_scripts, sweepable};
+use netsonde_core::{COMPARED, Change, Labels, Plan, PortId, Profile, Scan, ScanType, Target, display_command};
+use netsonde_engine::{LocalNet, find_nmap, load_vendors, local_networks, sweepable};
 use netsonde_model::{GROUPS, Network, SHOWN, Settings, SocketState, duration, now, sample, since_label, when};
 use netsonde_store::{Site, Store};
-use std::{collections::{HashMap, HashSet}, net::IpAddr, ops::Range, path::PathBuf, sync::mpsc::Receiver, time::Duration};
+use std::{collections::{HashMap, HashSet}, net::IpAddr, ops::Range, path::PathBuf};
 
 /// Scans loaded: those in the chart, and enough before them for the oldest to be compared with.
 const HISTORY: u32 = (SHOWN + COMPARED) as u32;
-const MAX_LINES: usize = 5000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum View { List, Services, Map, Changes, Scans, Scripts, Reports, New, Settings }
-
-pub struct Running { _handle: ScanHandle, events: Receiver<Event>, pub plan: Plan, name: String, phase: String, percent: f32, found: usize, devices: HashSet<IpAddr>, command: Option<String>, cancelling: bool,
-    /// The PC changed to another network, so what was found is worth nothing.
-    pub strayed: bool,
-    /// What it found by now, and whether that is shown in place of the last results.
-    so_far: Option<Scan>,
-    show: bool,
-    /// Set when scripts are running and not a scan.
-    pub job: Option<ScriptJob>,
-}
-
-impl Running { pub fn stop(&mut self) { self._handle.cancel(); self.cancelling = true } }
 
 pub struct Netsonde {
     pub store: Option<Store>,
@@ -53,7 +40,7 @@ pub struct Netsonde {
     /// The person said they may scan the public addresses they typed.
     pub allowed: bool,
     pub net: Network,
-    scan_id: Option<i64>,
+    pub scan_id: Option<i64>,
     /// An earlier scan being looked at, instead of the latest.
     pub showing: Option<i64>,
     pub scans: Scans,
@@ -62,7 +49,7 @@ pub struct Netsonde {
     pub scripts: Scripts,
     /// Changes still to review, from every scan that is kept.
     pub left: usize,
-    last_type: ScanType,
+    pub last_type: ScanType,
     /// The scan being put together on the New scan screen.
     pub draft: Draft,
     /// Scan types the person saved.
@@ -75,11 +62,17 @@ pub struct Netsonde {
     pub changed_only: bool,
     shown: Vec<usize>,
     pub selected: Option<IpAddr>,
-    pub port: Option<u16>,
+    pub port: Option<PortId>,
     pub picked: HashSet<IpAddr>,
     /// What the scan button does.
     pub profile: ScanType,
-    pub running: Option<Running>,
+    pub jobs: Jobs,
+    pub import: Option<Import>,
+    pub cables: Cables,
+    /// Where the data is kept, if not in the usual place.
+    pub data: Option<PathBuf>,
+    /// What is on show is a scan that was stopped before it was finished.
+    pub stopped: bool,
     pub updates: crate::updates::Updates,
     /// The devices on show are those of the scan that is running.
     pub live: bool,
@@ -92,7 +85,7 @@ pub struct Netsonde {
     /// Only these, after coming from a group on the map.
     pub only: Option<(String, HashSet<IpAddr>)>,
     list_scroll: UniformListScrollHandle,
-    line_scroll: UniformListScrollHandle,
+    pub line_scroll: UniformListScrollHandle,
     _search: Subscription,
     _entry: Subscription,
 }
@@ -110,7 +103,7 @@ pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> A
 const LATER: &str = "Not built yet";
 
 impl Netsonde {
-    pub fn new(store: Option<Store>, sample: Option<usize>, view: View, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Option<Store>, sample: Option<usize>, view: View, data: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Name, address or port:445"));
         let _search = cx.subscribe(&query, |this, input, event: &InputEvent, cx| if matches!(event, InputEvent::Change) {
             this.search = input.read(cx).value().to_string();
@@ -148,14 +141,14 @@ impl Netsonde {
             store, sample: sample.is_some(), net: Network::empty(), scan_id: None, showing: None, scans: Scans::default(), changes: Changes::default(), reports, scripts: Scripts::new(window, cx), left: 0, notice: None, last_type: Profile::Services.into(), view,
             last_device_view: if view == View::Services { view } else { View::List },
             query, search: String::new(), group: None, changed_only: false, shown: vec![], selected: None, port: None, picked: HashSet::new(),
-            profile, running: None, updates: Default::default(), live: false, lines: vec![], output_open: false, map: Map::default(), only: None,
+            profile, jobs: Jobs::default(), import: None, cables: Cables::new(window, cx), data, stopped: false, updates: Default::default(), live: false, lines: vec![], output_open: false, map: Map::default(), only: None,
             list_scroll: UniformListScrollHandle::new(), line_scroll: UniformListScrollHandle::new(), _search,
         };
         match sample {
             Some(n) => { this.net = sample::network(n); this.after_load(cx); this.load_scans(cx) }
             None => { this.load_places(); this.reload(cx) }
         }
-        if sample.is_none() { Self::watch_nets(cx); Self::watch_updates(cx) }
+        if sample.is_none() { this.check_plans(cx); Self::watch_nets(cx); Self::watch_updates(cx) }
         if view == View::Reports { this.load_reports(cx) }
         if view == View::Scripts { this.load_scripts(cx); this.make_scripts(cx) }
         if view == View::New { this.new_scan(window, cx) }
@@ -165,9 +158,12 @@ impl Netsonde {
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let Some(store) = &self.store else { return };
-        match store.recent(&self.target, self.showing, HISTORY) {
+        // Half a scan is shown by itself. Comparing it would call everything gone that it did not get to.
+        let part = self.showing.and_then(|id| store.stopped_one(&self.target, id).ok().flatten());
+        self.stopped = part.is_some();
+        match part.map_or_else(|| store.recent(&self.target, self.showing, HISTORY), |p| Ok(vec![p])) {
             Ok(records) => {
-                self.scan_id = records.last().map(|r| r.id);
+                self.scan_id = records.last().map(|r| r.id).filter(|_| !self.stopped);
                 if let Some(r) = records.last() { self.last_type = ScanType { name: r.profile.clone(), options: r.options.clone() } }
                 let expected = self.scan_id.and_then(|id| store.expected(id).ok()).unwrap_or_default();
                 let scans: Vec<Scan> = records.into_iter().map(|r| r.scan).collect();
@@ -199,14 +195,14 @@ impl Netsonde {
     }
 
     /// Lists and the map follow a running scan. Reports and scripts need results that are complete.
-    fn wants_live(&self) -> bool {
-        self.showing.is_none() && matches!(self.view, View::List | View::Services | View::Map) && self.running.as_ref().is_some_and(|r| r.job.is_none() && r.show && r.so_far.is_some() && r.plan.target == self.target)
+    pub fn wants_live(&self) -> bool {
+        self.showing.is_none() && matches!(self.view, View::List | View::Services | View::Map) && self.here().is_some_and(|r| r.job.is_none() && r.show && r.so_far.is_some())
     }
 
-    fn load_live(&mut self, cx: &mut Context<Self>) {
-        let Some(scan) = self.running.as_ref().and_then(|r| r.so_far.as_ref()) else { return };
+    pub fn load_live(&mut self, cx: &mut Context<Self>) {
+        let Some(scan) = self.here().and_then(|r| r.so_far.clone()) else { return };
         let last = std::mem::replace(&mut self.net, Network::empty());
-        self.net = Network::live(scan, &self.settings.rules(), last);
+        self.net = Network::live(&scan, &self.settings.rules(), last);
         self.live = true;
         self.name_devices();
         self.net.wait(&self.changes.log);
@@ -217,16 +213,16 @@ impl Netsonde {
 
     /// Changes between what the running scan found and the last results that are complete.
     fn follow(&mut self, yes: bool, cx: &mut Context<Self>) {
-        if let Some(r) = &mut self.running { r.show = yes }
+        if let Some(r) = self.here_mut() { r.show = yes }
         self.reload(cx);
     }
 
     /// Whether the scan that is running is one of the network on show.
-    pub fn scans_this(&self) -> bool { self.running.as_ref().is_some_and(|r| r.plan.target == self.target) }
+    pub fn scans_this(&self) -> bool { self.here().is_some() }
 
     /// Says what is on show while a scan runs, if there is something else to see.
     fn live_notice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let r = self.running.as_ref().filter(|r| r.job.is_none() && r.so_far.is_some() && self.scans_this() && self.showing.is_none() && matches!(self.view, View::List | View::Services | View::Map))?;
+        let r = self.here().filter(|r| r.job.is_none() && r.so_far.is_some() && self.showing.is_none() && matches!(self.view, View::List | View::Services | View::Map))?;
         let (text, button) = if r.show { ("Results of the running scan. Changes are worked out at the end".to_string(), "Show last results") } else { ("The last results. A new scan is running".to_string(), "Follow the scan") };
         let (follow, earlier) = (!r.show, self.scans.total > 0);
         Some(div().flex_none().h(px(44.)).pl_4().pr_2().flex().items_center().gap_3().rounded(px(8.)).bg(c(SELECTED))
@@ -260,6 +256,7 @@ impl Netsonde {
         if matches!(view, View::List | View::Services) { self.last_device_view = view }
         if !matches!(view, View::List | View::Services | View::Map) { self.keep_label(cx) }
         if matches!(view, View::Scans | View::Changes) { self.load_scans(cx) }
+        if view == View::Scans { self.load_plans() }
         if view == View::Reports { self.load_reports(cx) }
         if view == View::Scripts { self.load_scripts(cx) }
         if self.wants_live() != self.live { return self.reload(cx) }
@@ -326,136 +323,6 @@ impl Netsonde {
     /// The nmap chosen in Settings, or the one found in the usual places.
     pub fn nmap(&self) -> Option<PathBuf> { self.settings.nmap.clone().filter(|p| p.is_file()).or_else(find_nmap) }
 
-    pub fn scan(&mut self, kind: ScanType, cx: &mut Context<Self>) {
-        if self.running.is_some() || self.sample { return }
-        let Some(nmap) = self.nmap() else {
-            self.message = Some("Nmap was not found. Install it from nmap.org, then try again".into());
-            return cx.notify();
-        };
-        // It may have changed since the last look.
-        self.take_nets(local_networks(false), cx);
-        if let Some(why) = self.away(&self.target) { self.message = Some(why); return cx.notify() }
-        if kind.options.needs_rights() && self.prefs_know_nmap() && let Some(why) = self.no_rights() { self.message = Some(why.into()); return cx.notify() }
-        self.lines.clear();
-        (self.message, self.notice) = (None, None);
-        let plan = Plan { target: self.target.clone(), exclude: self.exclude.clone(), options: kind.options };
-        match start(&nmap, &plan, self.settings.ask, self.settings.fast) {
-            Err(e) => self.message = Some(e),
-            Ok((handle, events)) => {
-                self.running = Some(Running { _handle: handle, events, plan, name: kind.name, phase: "Starting".into(), percent: 0., found: 0, devices: HashSet::new(), command: None, cancelling: false, strayed: false, so_far: None, show: true, job: None });
-                Self::watch(cx);
-            }
-        }
-        cx.notify();
-    }
-
-    /// Looks at what nmap reports until it is over.
-    fn watch(cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(Duration::from_millis(100)).await;
-            if !this.update(cx, |this, cx| this.drain(cx)).unwrap_or(false) { break }
-        }).detach();
-    }
-
-    /// Runs scripts in place of a scan. Only one of either runs at a time.
-    pub fn begin_scripts(&mut self, job: ScriptJob, cx: &mut Context<Self>) {
-        if self.running.is_some() || self.sample { return }
-        self.take_nets(local_networks(false), cx);
-        if let Some(why) = self.away(&self.target) { self.message = Some(why); return cx.notify() }
-        self.lines.clear();
-        (self.message, self.notice) = (None, None);
-        match self.nmap().ok_or_else(|| "Nmap was not found. Install it from nmap.org, then try again".to_string()).and_then(|nmap| start_scripts(&nmap, job.run())) {
-            Err(e) => self.message = Some(e),
-            Ok((handle, events)) => {
-                let plan = Plan { target: self.target.clone(), exclude: None, options: self.profile.options.clone() };
-                self.running = Some(Running { _handle: handle, events, plan, name: job.label().into(), phase: "Starting".into(), percent: 0., found: 0, devices: HashSet::new(), command: Some(job.run().command()), cancelling: false, strayed: false, so_far: None, show: true, job: Some(job) });
-                Self::watch(cx);
-            }
-        }
-        cx.notify();
-    }
-
-    fn cancel(&mut self, cx: &mut Context<Self>) {
-        if let Some(run) = &mut self.running { run.stop(); cx.notify() }
-    }
-
-    /// Takes in whatever the scan reported since the last look. Returns false once the scan is over.
-    fn drain(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(run) = &mut self.running else { return false };
-        let (mut changed, mut fresh) = (false, false);
-        while let Ok(event) = run.events.try_recv() {
-            changed = true;
-            match event {
-                Event::Line(line) => if self.lines.len() < MAX_LINES { self.lines.push(line.into()) },
-                Event::Command(command) => run.command = Some(command),
-                Event::SoFar(scan) => { run.so_far = Some(*scan); fresh = true }
-                Event::OpenPort(addr, _) => { run.found += 1; run.devices.insert(addr); }
-                Event::Progress { phase, percent } => {
-                    run.phase = match phase.as_str() { "Connect Scan" => "Checking ports".into(), "Service scan" => "Identifying services".into(), "NSE" => "Running checks".into(), "Ping Scan" => "Looking for devices".into(), p if p.contains("DNS") => "Looking up names".into(), _ => phase };
-                    run.percent = percent.clamp(0., 100.);
-                }
-                Event::Finished(result) => {
-                    if !self.lines.is_empty() { self.line_scroll.scroll_to_item(self.lines.len() - 1, ScrollStrategy::Bottom) }
-                    // The last look may be some seconds old.
-                    self.take_nets(local_networks(false), cx);
-                    let Some(run) = &self.running else { return false };
-                    if run.strayed {
-                        self.running = None;
-                        if self.live { self.reload(cx) }
-                        self.message = Some("This PC changed to another network, so the scan was stopped and nothing was saved".into());
-                        cx.notify();
-                        return false;
-                    }
-                    let (plan, name, stopped) = (run.plan.clone(), run.name.clone(), run.cancelling);
-                    if let Some(job) = self.running.take().and_then(|r| r.job) {
-                        self.finish_scripts(job, &plan.target, result, stopped, cx);
-                        cx.notify();
-                        return false;
-                    }
-                    // Whatever became of it, what it had so far is not to stay.
-                    let (here, stale) = (plan.target == self.target, std::mem::take(&mut self.live));
-                    match result {
-                        Ok(f) if f.scan.complete && !here => {
-                            match self.store.as_ref().map(|s| s.save(&plan, &f.scan, &name, &f.xml, &f.neighbors)) {
-                                Some(Err(e)) => self.message = Some(format!("The scan could not be saved: {e}")),
-                                _ => self.notice = Some(format!("The scan of {} is finished. Click the network at the top to open it", self.name_of(&plan.target))),
-                            }
-                            self.known = self.store.as_ref().and_then(|s| s.targets().ok()).unwrap_or_default();
-                            self.count_nets();
-                        }
-                        Ok(f) if f.scan.complete => {
-                            if let Some(store) = &self.store {
-                                if let Err(e) = store.save(&plan, &f.scan, &name, &f.xml, &f.neighbors) { self.message = Some(format!("The scan could not be saved: {e}")) }
-                                self.showing = None;
-                                self.scans.tidy = true;
-                                self.scans.picked = None;
-                                self.reload(cx);
-                            } else {
-                                self.net = Network::from_scans(&[f.scan], &Expected::default(), &self.settings.rules());
-                                self.name_devices();
-                                self.after_load(cx);
-                            }
-                            self.last_type = ScanType { name, options: plan.options };
-                        }
-                        _ if stale => { self.reload(cx); self.message = Some(match result { Err(e) if !stopped => format!("The scan failed: {e}"), Ok(ref f) if !f.cancelled && !stopped => "Nmap stopped before the scan was finished. Open the output to see why".into(), _ => "Scan cancelled. Nothing was saved".into() }) }
-                        Ok(f) if f.cancelled || stopped => self.message = Some("Scan cancelled. Nothing was saved".into()),
-                        Ok(_) => self.message = Some("Nmap stopped before the scan was finished. Open the output to see why".into()),
-                        Err(_) if stopped => self.message = Some("Scan cancelled. Nothing was saved".into()),
-                        Err(e) => self.message = Some(format!("The scan failed: {e}")),
-                    }
-                    cx.notify();
-                    return false;
-                }
-            }
-        }
-        if fresh && self.wants_live() { self.load_live(cx) }
-        if changed {
-            if !self.lines.is_empty() { self.line_scroll.scroll_to_item(self.lines.len() - 1, ScrollStrategy::Bottom) }
-            cx.notify();
-        }
-        true
-    }
-
     fn scan_label(&self) -> &'static str {
         if self.sample { "Scan network" } else if self.target.is_this_pc() { "Scan this PC" } else if self.target.count() == 1 { "Scan device" } else { "Scan network" }
     }
@@ -472,7 +339,7 @@ impl Netsonde {
         let name = if self.sample { "Sample network".into() } else { self.name_of(&self.target) };
         let range = if self.sample { "192.168.10.0/24".into() } else if name == self.target.to_string() { picker::addresses(&self.target) } else { self.target.to_string() };
         let scanned = if self.live { "scanning now".into() } else { self.net.started.map(|t| format!("scanned {}", when(t, now()))).unwrap_or("not scanned yet".into()) };
-        let off = self.sample || self.running.is_some();
+        let off = self.sample || self.scans_this() || self.waits();
         let away = self.away(&self.target);
         let idle = off || away.is_some();
         let wifi = self.nets.iter().any(|n| n.wireless && n.target().as_ref() == Some(&self.target));
@@ -492,7 +359,7 @@ impl Netsonde {
                 .when_some(away.clone().filter(|_| !off), |d, why| d.tooltip(tip(why)))
                 .when(!idle, |d| d.bg(c(LIME)).text_color(c(GROUND)).hover(|s| s.bg(c(0xc4f03f))))
                 .when(self.sample, |d| d.tooltip(tip("Start Netsonde without --sample to scan this PC")))
-                .when(self.running.is_some(), |d| d.tooltip(tip("Only one scan runs at a time for now")))
+                .when(self.scans_this() || self.waits(), |d| d.tooltip(tip("This network is being scanned already")))
                 .on_click(cx.listener(|this, _, _, cx| this.scan(this.profile.clone(), cx)))
                 .child(icon("radar", 18., if idle { DIM } else { GROUND })).child(self.scan_label())))
             .child(frame::controls(window))
@@ -547,6 +414,7 @@ impl Netsonde {
             .when(self.on_scripts(), |d| d.child(self.scripts_controls(cx)))
             .when((self.on_devices() || on_map) && !self.net.rows.is_empty(), |d| { let n = self.ticked().len(); d.child(text_button("export", "Export").h(px(36.)).px_3().gap_2().border_1().border_color(c(EDGE)).rounded(px(8.)).hover(|s| s.bg(c(PANEL)))
                 .tooltip(tip(match n { 0 => "Make a report of these results".into(), 1 => "Make a report of the ticked device".into(), n => format!("Make a report of the {n} ticked devices") })).child(icon("download", 18., TEXT)).child(if n > 0 { format!("Export {n}") } else { "Export".into() }).on_click(cx.listener(|this, _, _, cx| this.export(cx)))) })
+            .when(self.on_scans() && !self.sample, |d| d.child(text_button("import", "Import").h(px(36.)).px_3().gap_2().border_1().border_color(c(EDGE)).rounded(px(8.)).hover(|s| s.bg(c(PANEL))).tooltip(tip("Add scans that Nmap or Zenmap saved")).child(icon("folder", 18., TEXT)).child("Import").on_click(cx.listener(|this, _, _, cx| this.open_import(cx)))))
             .when(!self.own_controls() && !self.on_changes(), |d| d.child(self.profile_menu(cx))
                 .child(text_button("new-scan", "New scan").h(px(36.)).px_3().gap_2().border_1().border_color(c(EDGE)).rounded(px(8.)).hover(|s| s.bg(c(PANEL))).tooltip(tip("Choose what to scan, what to leave out and how")).child(icon("plus", 18., TEXT)).child("New scan")
                     .on_click(cx.listener(|this, _, window, cx| this.new_scan(window, cx)))))
@@ -638,7 +506,7 @@ impl Netsonde {
     fn services(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (cols, total) = self.net.columns(&self.shown, 10);
         let hidden = total - cols.len();
-        let ports: Vec<u16> = cols.iter().map(|c| c.0).collect();
+        let ports: Vec<PortId> = cols.iter().map(|c| c.0).collect();
         div().flex_1().min_h_0().flex().flex_col()
             .child(div().flex_none().h(px(56.)).pr_4().flex().items_end().pb_2().border_b_1().border_color(c(LINE)).child(div().w(px(174.)).flex_none().text_color(c(SOFT)).child("Device"))
                 .children(cols.into_iter().map(|(p, name)| div().flex_1().min_w_0().text_center().child(div().font_weight(FontWeight::MEDIUM).child(p.to_string())).child(div().truncate().text_size(px(13.)).text_color(c(SOFT)).child(if name.is_empty() { "unknown".into() } else { name })))))
@@ -647,7 +515,7 @@ impl Netsonde {
             .when(hidden > 0, |d| d.child(div().flex_none().py_2().text_color(c(SOFT)).child(format!("{hidden} more ports are not shown here. Select a device to see all of its ports"))))
     }
 
-    fn service_row(&self, n: usize, ports: &[u16], cx: &mut Context<Self>) -> AnyElement {
+    fn service_row(&self, n: usize, ports: &[PortId], cx: &mut Context<Self>) -> AnyElement {
         let i = self.shown[n];
         let r = &self.net.rows[i];
         let (addr, on) = (r.host.addr, self.selected == Some(r.host.addr));
@@ -669,7 +537,7 @@ impl Netsonde {
 
     fn empty(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let running = self.scans_this();
-        let other = self.running.as_ref().filter(|_| !running).map(|r| format!("It can start once the scan of {} is finished", self.name_of(&r.plan.target)));
+        let other = (!running && self.waits()).then(|| "Its scan is on the list and starts by itself".to_string());
         let away = self.away(&self.target).filter(|_| !running).or(other);
         let (local, name) = (self.target.is_this_pc(), self.name_of(&self.target));
         let headline = if running { format!("Scanning {}", if local { "this PC".into() } else { name }) } else if self.net.started.is_some() { "No devices answered".into() } else { format!("{name} has not been scanned yet") };
@@ -705,12 +573,12 @@ impl Netsonde {
                 .child(div().min_w_0().child(div().text_size(px(20.)).line_height(px(24.)).font_weight(FontWeight::MEDIUM).child(title)).child(div().text_color(c(SOFT)).child(kind))))
             .children(writing.map(|w| self.label_form(w, cx)))
             .children(h.note.as_ref().filter(|_| writing.is_none()).map(|n| div().mt_4().flex().gap_3().child(div().pt(px(2.)).flex_none().child(icon("pencil", 16., SOFT))).child(div().flex_1().min_w_0().children(n.lines().map(|l| div().min_h(px(10.)).child(l.to_string()))))))
-            .child(div().mt_4().text_size(px(15.)).line_height(px(22.)).text_color(c(if hot { HOT } else { SOFT })).child(r.sentence(now())))
-            .when(r.sockets.is_empty(), |d| d.child(div().mt_5().text_color(c(SOFT)).child(if self.live && (h.quiet || self.net.ports_checked == 0) { "Its ports are still being checked" } else if self.net.ports_checked == 0 { "This scan only looked for devices, so no ports were checked" } else if h.quiet { "It is on the network but did not answer Nmap, so its ports were not checked" } else { "No open ports found" })))
+            .child(div().mt_4().text_size(px(15.)).line_height(px(22.)).text_color(c(if hot { HOT } else { SOFT })).child(if self.stopped { "This scan was stopped before it was finished, so nothing was compared".into() } else { r.sentence(now()) }))
+            .when(r.sockets.is_empty(), |d| d.child(div().mt_5().text_color(c(SOFT)).child(if self.live && (h.quiet || self.net.ports_checked == 0) { "Its ports are still being checked" } else if self.stopped && (h.quiet || self.net.ports_checked == 0) { "The scan was stopped before its ports were checked" } else if self.net.ports_checked == 0 { "This scan only looked for devices, so no ports were checked" } else if h.quiet { "It is on the network but did not answer Nmap, so its ports were not checked" } else { "No open ports found" })))
             .child(div().mt_5().flex().flex_wrap().gap_2().children(r.sockets.iter().map(|s| {
                 let (p, on) = (s.port, current.is_some_and(|c| c.port == s.port));
                 let tone = match s.state { SocketState::Open => LIME, SocketState::New => HOT, SocketState::Closed => OFF };
-                text_button(("socket", p as usize), format!("Port {p} {}", s.service)).aria_selected(on).flex_col().justify_center().w(px(58.)).h(px(74.)).border_1().rounded(px(8.)).border_color(c(if on { 0x5b626b } else { PANEL })).when(on, |d| d.bg(c(SELECTED))).when(!on, |d| d.hover(|s| s.bg(c(SELECTED))))
+                text_button(("socket", p.number as usize | (p.udp as usize) << 16), format!("Port {p} {}", s.service)).aria_selected(on).flex_col().justify_center().w(px(58.)).h(px(74.)).border_1().rounded(px(8.)).border_color(c(if on { 0x5b626b } else { PANEL })).when(on, |d| d.bg(c(SELECTED))).when(!on, |d| d.hover(|s| s.bg(c(SELECTED))))
                     .child(icon("ethernet-port", 32., tone)).child(div().mt_1().font_weight(FontWeight::MEDIUM).text_color(c(match s.state { SocketState::Open => TEXT, SocketState::New => HOT, SocketState::Closed => DIM })).child(p.to_string()))
                     .on_click(cx.listener(move |this, _, _, cx| { this.port = Some(p); cx.notify() }))
             })))
@@ -732,7 +600,7 @@ impl Netsonde {
                     div().id("deeper").h(px(40.)).flex().items_center().gap_3().text_color(c(OFF)).tooltip(tip("This address is left out of scans")).child(icon("scan-search", 18., OFF)).child("Scan in depth").into_any_element()
                 } else if let Some(why) = self.away(&self.target) {
                     div().id("deeper").h(px(40.)).flex().items_center().gap_3().text_color(c(OFF)).tooltip(tip(why)).child(icon("scan-search", 18., OFF)).child("Scan in depth").into_any_element()
-                } else if self.sample || self.running.is_some() { later("deeper", "Scan in depth", "scan-search").into_any_element() } else {
+                } else if self.sample { later("deeper", "Scan in depth", "scan-search").into_any_element() } else {
                     action("deeper", "Scan in depth".into(), "scan-search").tooltip(tip(if h.addr.is_loopback() { "Checks all 65,535 ports. That usually takes a minute or two" } else { "Checks all 65,535 ports of this device, as a scan of its own. Usually a few minutes; a device that keeps silent takes longer, and so does gentle speed" })).on_click(cx.listener(|this, _, _, cx| this.scan_deeper(cx))).into_any_element()
                 })
                 .child(action("script", "Run a script".into(), "terminal").on_click(cx.listener(|this, _, _, cx| this.open_scripts(this.selected, cx)))).child(later("trace", "Trace the route", "route"))
@@ -741,16 +609,17 @@ impl Netsonde {
 
     fn output(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div().flex_none().h(px(200.)).px_5().py_2().bg(c(FRAME)).border_t_1().border_color(c(LINE)).font_family(MONO).text_size(px(13.)).text_color(c(SOFT)).relative()
-            .child(if self.lines.is_empty() { div().child("Nmap's output appears here while a scan runs").into_any_element() } else {
-                uniform_list("output", self.lines.len(), cx.processor(|this, range: Range<usize>, _, _| range.map(|i| div().h(px(20.)).whitespace_nowrap().child(this.lines[i].clone())).collect::<Vec<_>>())).track_scroll(&self.line_scroll).size_full().into_any_element()
+            .child(if self.output_lines().is_empty() { div().child("Nmap's output appears here while a scan runs").into_any_element() } else {
+                uniform_list("output", self.output_lines().len(), cx.processor(|this, range: Range<usize>, _, _| range.map(|i| div().h(px(20.)).whitespace_nowrap().children(this.output_lines().get(i).cloned())).collect::<Vec<_>>())).track_scroll(&self.line_scroll).size_full().into_any_element()
             })
             .vertical_scrollbar(&self.line_scroll)
     }
 
     fn scan_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         // A scan of another network says which one it is.
-        let elsewhere = self.running.as_ref().filter(|_| !self.scans_this()).map(|r| r.plan.target.clone());
-        let (text, color) = match (&self.running, &self.message) {
+        let run = self.in_bar();
+        let elsewhere = run.filter(|_| !self.scans_this()).map(|r| r.plan.target.clone());
+        let (text, color) = match (run, &self.message) {
             (Some(r), _) if r.cancelling => (if r.job.is_some() { "Stopping".into() } else { "Stopping the scan".into() }, TEXT),
             (Some(r), _) if r.job.is_some() => (format!("{}: {}", r.name, r.phase.to_lowercase()), TEXT),
             (Some(r), _) => (if r.found == 0 { r.phase.clone() } else {
@@ -762,21 +631,22 @@ impl Netsonde {
             (None, None) if self.sample => ("Sample data, nothing was scanned".into(), SOFT),
             (None, None) => (match self.net.took { Some(s) => format!("{} scan took {}", if self.showing.is_some() { "This" } else { "Last" }, duration(s)), None => "Ready".into() }, SOFT),
         };
-        let text = match &elsewhere { Some(t) if self.running.is_some() => format!("{}: {}", self.name_of(t), text), _ => text };
+        let text = match &elsewhere { Some(t) if run.is_some() => format!("{}: {}", self.name_of(t), text), _ => text };
         let planned = |options: &netsonde_core::Options| display_command(&Plan { target: self.target.clone(), exclude: self.exclude.clone(), options: options.clone() }, sweepable(&self.target, &self.nets).is_some(), self.settings.fast && options.ports_first());
-        let command = match &self.running {
+        let command = match run {
             Some(r) => r.command.clone().unwrap_or_else(|| planned(&r.plan.options)),
             None => self.net.command.clone().unwrap_or_else(|| planned(if self.net.started.is_some() { &self.last_type.options } else { &self.profile.options })),
         };
         div().h(px(45.)).flex_none().px_5().flex().items_center().gap_4().bg(c(FRAME)).border_t_1().border_color(c(LINE))
-            .child(icon("radar", 18., if self.running.is_some() { LIME } else { SOFT })).child(div().id("status").role(Role::Status).aria_label(text.clone()).font_weight(FontWeight::MEDIUM).text_color(c(color)).child(text))
-            .when_some(self.running.as_ref(), |d, r| d.child(div().w(px(144.)).h(px(4.)).bg(c(RAISED)).child(div().h_full().w(relative(r.percent / 100.)).bg(c(LIME)))))
-            .child(div().flex_1().min_w_0().truncate().font_family(MONO).text_size(px(13.)).text_color(c(SOFT)).when(!self.sample && (self.running.is_some() || (!self.on_scripts() && self.notice.is_none())), |d| d.child(command)))
+            .child(icon("radar", 18., if run.is_some() { LIME } else { SOFT })).child(div().id("status").role(Role::Status).aria_label(text.clone()).font_weight(FontWeight::MEDIUM).text_color(c(color)).child(text))
+            .when_some(run, |d, r| d.child(div().w(px(144.)).h(px(4.)).bg(c(RAISED)).child(div().h_full().w(relative(r.percent / 100.)).bg(c(LIME)))))
+            .child(div().flex_1().min_w_0().truncate().font_family(MONO).text_size(px(13.)).text_color(c(SOFT)).when(!self.sample && (run.is_some() || (!self.on_scripts() && self.notice.is_none())), |d| d.child(command)))
             .when(!self.sample, |d| d.child(text_button("output", "Show Nmap output").h(px(28.)).px_3().gap_2().rounded(px(8.)).text_color(c(SOFT)).hover(|s| s.bg(c(PANEL))).child(icon("terminal", 16., SOFT)).child(if self.output_open { "Hide output" } else { "Show output" })
                 .on_click(cx.listener(|this, _, _, cx| { this.output_open = !this.output_open; cx.notify() }))))
+            .children(self.more_jobs(cx))
             .when_some(elsewhere, |d, t| d.child(text_button("go-there", "Open the network being scanned").h(px(28.)).px_3().gap_2().border_1().border_color(c(EDGE)).rounded(px(8.)).hover(|s| s.bg(c(PANEL))).child("Open it").on_click(cx.listener(move |this, _, _, cx| this.choose(t.clone(), cx)))))
-            .when(self.running.is_some(), |d| d.child(text_button("cancel", "Cancel").h(px(28.)).px_3().gap_2().border_1().border_color(c(EDGE)).rounded(px(8.)).hover(|s| s.bg(c(PANEL))).child(icon("x", 16., TEXT)).child("Cancel")
-                .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))))
+            .when(run.is_some(), |d| d.child(text_button("cancel", "Stop").h(px(28.)).px_3().gap_2().border_1().border_color(c(EDGE)).rounded(px(8.)).hover(|s| s.bg(c(PANEL))).child(icon("x", 16., TEXT)).child("Stop")
+                .on_click(cx.listener(|this, _, _, cx| this.stop_shown(cx)))))
     }
 }
 
@@ -806,14 +676,16 @@ impl Render for Netsonde {
             main.child(self.settings_body(window, cx))
         } else if self.on_changes() && (self.sample || self.scans.total > 0 || !self.net.rows.is_empty()) {
             main.child(self.changes_body(window, cx))
-        } else if self.on_scans() && (self.sample || self.scans.total > 0) {
-            main.child(self.scans_table(cx))
+        } else if self.on_scans() {
+            main.children(self.jobs_list(cx)).child(self.scans_table(cx))
         } else if self.on_scripts() && !self.net.rows.is_empty() {
             main.child(self.scripts_body(window, cx))
         } else if self.on_reports() && (!self.net.rows.is_empty() || self.reports.any_saved()) {
             main.child(self.reports_body(window, cx))
         } else if self.net.rows.is_empty() {
             main.child(self.empty(cx))
+        } else if self.view == View::Map && self.map.by == netsonde_model::By::Cable && self.cables.read.is_none() {
+            main.child(self.no_cables(cx))
         } else if self.view == View::Map {
             main.child(self.map_view(cx))
         } else {
@@ -828,5 +700,8 @@ impl Render for Netsonde {
             .when(self.output_open && !self.sample, |d| d.child(self.output(cx)))
             .child(self.scan_bar(cx))
             .when(self.picking, |d| d.child(self.picker(cx)))
+            .when(self.cables.open, |d| d.child(self.cables_dialog(cx)))
+            .children(self.import.as_ref().map(|i| self.import_dialog(i, cx)))
+            .when(self.jobs.closing == Closing::Asking && self.busy(), |d| d.child(self.close_question(cx)))
     }
 }

@@ -265,7 +265,7 @@ impl Netsonde {
     }
 
     fn forget_history(&mut self, t: &Target, cx: &mut Context<Self>) {
-        let Some(store) = self.store.as_ref().filter(|_| self.running.is_none()) else { return };
+        let Some(store) = self.store.as_ref().filter(|_| !self.busy()) else { return };
         self.prefs.asking = None;
         if let Err(e) = store.forget(t) { self.message = Some(format!("The history could not be deleted: {e}")); return cx.notify() }
         let path = store.path().filter(|_| store.size().is_ok_and(|s| s < PACKED));
@@ -393,7 +393,7 @@ impl Netsonde {
                 .when(self.settings.nmap.is_some(), |d| d.child(div().mt_3().flex().child(button("nmap-usual", "Find it by itself").on_click(cx.listener(|this, _, _, cx| { this.prefs.nmap_error = None; this.set(cx, |s| s.nmap = None) }))))))
             .when(matches!(about, Some(Ok(_))), |d| d.child(div().child(div().font_weight(FontWeight::MEDIUM).child("What works on this PC"))
                 .child(works("Open ports", "With full connections", true)).child(works("Services and versions", "What runs behind a port", true)).child(works("Scripts and ready checks", "Those that use TCP", true))
-                .child(works("Operating systems", rights, can)).child(works("Half-open scans", rights, can)).child(works("UDP scans", "Not built yet", false))))
+                .child(works("Operating systems", rights, can)).child(works("Half-open scans", rights, can)).child(works("UDP services", rights, can))))
             .when(nmap.is_none() || broken.is_some(), |d| d.child(div().p_3().flex().gap_3().rounded(px(8.)).bg(c(SELECTED)).child(icon("triangle-alert", 18., if driver == Some(Driver::Missing) { SOFT } else { HOT }))
                 .child(div().flex_1().min_w_0().child(broken.unwrap_or("Netsonde needs Nmap to scan. It is free, and has an installer for Windows."))
                     .when(broken.is_some(), |d| d.child(div().mt_2().text_color(c(SOFT)).child("Everything else works without it. Only recognising operating systems and half-open scans need it.")))
@@ -401,7 +401,7 @@ impl Netsonde {
     }
 
     fn net_settings(&self, cx: &mut Context<Self>) -> Div {
-        let off = if self.sample { Some("Not available with sample data") } else if self.running.is_some() { Some("Wait for the running scan to finish") } else { None };
+        let off = if self.sample { Some("Not available with sample data") } else if self.busy() { Some("Wait for the running scan to finish") } else { None };
         let line = |name: AnyElement, about: String, last: AnyElement| div().py(px(10.)).flex().items_center().gap_3().child(div().flex_1().min_w_0().child(name).child(div().truncate().text_color(c(SOFT)).child(about))).child(last);
         let trash = |i: usize, name: &str, off: Option<&'static str>| text_button(("net-delete", i), format!("Delete the history of {name}")).flex_none().size(px(36.)).justify_center().rounded(px(8.)).tooltip(tip(off.unwrap_or("Delete history"))).child(icon("trash", 18., if off.is_some() { OFF } else { SOFT }))
             .when(off.is_some(), |d| d.cursor_default()).when(off.is_none(), |d| d.hover(|s| s.bg(c(SELECTED))));

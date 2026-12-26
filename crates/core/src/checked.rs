@@ -43,7 +43,7 @@ impl Scan {
                     None => h.ports.push(Port { number, protocol: "tcp".into(), state: "open".into(), ..Default::default() }),
                 }
             }
-            h.ports.sort_by_key(|p| p.number);
+            h.ports.sort_by_key(Port::id);
             if h.kind == Kind::Unknown { h.kind = guess_kind(h) }
         }
         self.hosts.sort_by_key(|h| h.addr);

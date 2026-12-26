@@ -48,8 +48,8 @@ impl Netsonde {
         self.sites = store.sites().unwrap_or_default();
         let new = nets.iter().find(|n| n.site != 0 && !self.nets.iter().any(|o| o.site == n.site)).and_then(|n| n.target());
         self.nets = nets;
-        if let Some(run) = self.running.as_mut().filter(|r| !r.strayed && strayed(&r.plan.target, &self.nets)) { run.strayed = true; run.stop() }
-        if let Some(t) = new.filter(|t| t.site() != self.target.site() && self.running.is_none()) { self.notice = Some(format!("Now connected to {}. Click the network at the top to open it", self.name_of(&t))) }
+        for run in self.jobs.running.iter_mut().filter(|r| !r.strayed && strayed(&r.plan.target, &self.nets)) { run.strayed = true; run.stop() }
+        if let Some(t) = new.filter(|t| t.site() != self.target.site() && !self.busy()) { self.notice = Some(format!("Now connected to {}. Click the network at the top to open it", self.name_of(&t))) }
         if why.is_some() && self.message == why { self.message = self.away(&self.target) }
         cx.notify();
     }
@@ -59,7 +59,7 @@ impl Netsonde {
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(LOOK).await;
             let nets = cx.background_executor().spawn(async { local_networks(true) }).await;
-            if this.update(cx, |this, cx| this.take_nets(nets, cx)).is_err() { break }
+            if this.update(cx, |this, cx| { this.take_nets(nets, cx); this.look_for_results(cx) }).is_err() { break }
         }).detach();
     }
 

@@ -4,9 +4,9 @@ use crate::{icons::icon, picker::addresses, theme::{*, px}, view::{Netsonde, Vie
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use netsonde_core::{Options, Part, Plan, Ports, Profile, ScanType, Scripts, Speed, Target, command_parts};
+use netsonde_core::{Every, Schedule, UDP_PORTS, Options, Part, Plan, Ports, Profile, ScanType, Scripts, Speed, Target, command_parts};
 use netsonde_engine::sweepable;
-use netsonde_model::{duration, now, when};
+use netsonde_model::{duration, now, plans::rhythm, when};
 use netsonde_store::Run;
 
 const OWN: &str = "Your own settings";
@@ -31,6 +31,9 @@ pub struct Draft {
     allowed: bool,
     copied: bool,
     naming: bool,
+    /// Set if it is to start by itself, with the time and the day of the week.
+    every: Option<Every>,
+    time_input: Entity<InputState>,
     /// The parts of the command that belong to the setting under the pointer.
     lit: &'static [Part],
     _events: Vec<Subscription>,
@@ -39,7 +42,7 @@ pub struct Draft {
 impl Draft {
     pub fn new(window: &mut Window, cx: &mut Context<Netsonde>) -> Self {
         let mut input = |hint: &'static str| cx.new(|cx| InputState::new(window, cx).placeholder(hint));
-        let (scan_input, out_input, list_input, name_input) = (input("Add address or range"), input("Add address"), input("22, 80, 8000-8100"), input("Name"));
+        let (scan_input, out_input, list_input, name_input, time_input) = (input("Add address or range"), input("Add address"), input("22, 80, 8000-8100"), input("Name"), input("12:00"));
         let _events = vec![
             cx.subscribe_in(&scan_input, window, |this, _, e: &InputEvent, window, cx| match e {
                 InputEvent::Change => { (this.draft.scan_error, this.draft.allowed, this.draft.copied) = (None, false, false); cx.notify() }
@@ -52,6 +55,7 @@ impl Draft {
                 _ => {}
             }),
             cx.subscribe_in(&list_input, window, |this, _, e: &InputEvent, _, cx| if matches!(e, InputEvent::Change) { this.read_list(cx) }),
+            cx.subscribe_in(&time_input, window, |_, _, e: &InputEvent, _, cx| if matches!(e, InputEvent::Change) { cx.notify() }),
             cx.subscribe_in(&name_input, window, |this, _, e: &InputEvent, _, cx| match e {
                 InputEvent::Change => { this.draft.name_error = None; cx.notify() }
                 InputEvent::PressEnter { .. } => this.save_type(cx),
@@ -60,7 +64,7 @@ impl Draft {
         ];
         Self {
             scan: vec![], out: vec![], options: Profile::Services.options(), runs: vec![], scan_input, out_input, list_input, name_input,
-            scan_error: None, out_error: None, list_error: None, name_error: None, allowed: false, copied: false, naming: false, lit: &[], _events,
+            scan_error: None, out_error: None, list_error: None, name_error: None, allowed: false, copied: false, naming: false, every: None, time_input, lit: &[], _events,
         }
     }
 }
@@ -84,10 +88,13 @@ fn about(o: &Options) -> String {
         Ports::All => "All 65,535 ports".into(),
         Ports::List(l) => format!("{} {}", if l.contains([',', '-']) { "Ports" } else { "Port" }, l.replace(',', ", ")),
     };
-    let more = [o.versions.then_some("what is running behind them"), match o.scripts { Scripts::None => None, Scripts::Standard => Some("standard checks"), Scripts::Weaknesses => Some("known weaknesses") },
+    let more = [o.udp.then_some("UDP services"), o.versions.then_some("what is running behind them"), match o.scripts { Scripts::None => None, Scripts::Standard => Some("standard checks"), Scripts::Weaknesses => Some("known weaknesses") },
         match o.speed { Speed::Gentle => Some("gentle"), Speed::Normal => Some("normal speed"), Speed::Fast => None }];
     std::iter::once(ports).chain(more.into_iter().flatten().map(String::from)).collect::<Vec<_>>().join(", ")
 }
+
+/// Hard to guess: the keys of each hasher are random.
+fn new_uid() -> String { use std::hash::{BuildHasher, Hasher}; format!("{:016x}", std::hash::RandomState::new().build_hasher().finish()) }
 
 type Pick = Box<dyn Fn(&mut Netsonde, &mut Window, &mut Context<Netsonde>)>;
 
@@ -114,7 +121,7 @@ impl Netsonde {
         let words = |t: &Target| t.words().map(String::from).collect::<Vec<_>>();
         let (scan, out) = if self.sample { (vec!["192.168.10.0/24".into()], vec!["192.168.10.30-32".into()]) } else { (words(&self.target), self.left_here.as_ref().map(words).unwrap_or_default()) };
         let d = &mut self.draft;
-        (d.scan, d.out, d.scan_error, d.out_error, d.allowed, d.naming, d.lit) = (scan, out, None, None, false, false, &[]);
+        (d.scan, d.out, d.scan_error, d.out_error, d.allowed, d.naming, d.every, d.lit) = (scan, out, None, None, false, false, None, &[]);
         self.targets_changed(cx);
     }
 
@@ -188,31 +195,44 @@ impl Netsonde {
     /// Public addresses that are not the ones already opened, which were asked about then.
     fn must_ask(&self, t: &Target) -> bool { t.is_public() && (self.sample || *t != self.target) }
 
-    fn blocked(&self, plan: &Result<Plan, String>) -> Option<String> {
+    /// Minutes after midnight. Hourly scans start on the hour.
+    fn draft_time(&self, cx: &App) -> Option<u16> {
+        let text = self.draft.time_input.read(cx).value();
+        if matches!(self.draft.every, Some(Every::Hours(_))) { Some(0) } else { Schedule::read_time(if text.trim().is_empty() { "12:00" } else { &text }) }
+    }
+
+    fn blocked(&self, plan: &Result<Plan, String>, cx: &App) -> Option<String> {
         match plan {
             Err(e) => Some(e.clone()),
             Ok(p) if p.count() == 0 => Some("Every address is left out".into()),
             Ok(p) if self.must_ask(&p.target) && !self.draft.allowed => Some("Confirm that you have permission first".into()),
             Ok(_) if self.sample => Some("Start Netsonde without --sample to scan".into()),
-            Ok(_) if self.running.is_some() => Some("Wait for the running scan to finish".into()),
+            Ok(p) if self.draft.every.is_some() && p.options.needs_rights() => Some("This cannot start by itself, because Windows asks for administrator rights each time".into()),
             Ok(p) if p.options.needs_rights() && self.no_rights().is_some() => self.no_rights().map(Into::into),
+            Ok(_) if self.draft.every.is_some() => self.draft_time(cx).is_none().then(|| "Type a time, such as 7:30 or 19:30".into()),
             Ok(p) => self.away(&p.target),
         }
     }
 
     fn start_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let plan = self.draft_plan(cx);
-        if self.blocked(&plan).is_some() { return cx.notify() }
+        if self.blocked(&plan, cx).is_some() { return cx.notify() }
         // Adding what is still typed may bring back addresses left out before, so the plan is read again.
         let allowed = self.draft.allowed;
         if !self.add_typed(true, window, cx) || !self.add_typed(false, window, cx) { return }
         self.draft.allowed = allowed;
         let plan = self.draft_plan(cx);
-        if self.blocked(&plan).is_some() { return cx.notify() }
+        if self.blocked(&plan, cx).is_some() { return cx.notify() }
         let Ok(plan) = plan else { return };
         let own = Target::parse(&self.draft.out.join(" ")).ok();
         if let Some(store) = &self.store && let Err(e) = store.set_left_out(&plan.target, own.as_ref()) {
             self.message = Some(format!("What to leave out could not be saved, so nothing was scanned: {e}"));
+            return cx.notify();
+        }
+        if let (Some(every), Some(at)) = (self.draft.every, self.draft_time(cx)) {
+            let kind = self.draft_type();
+            let done = self.set_plan(Schedule { uid: new_uid(), target: plan.target.clone(), name: kind.name, options: kind.options, every, at, paused: false, last: None, result: String::new() });
+            match done { Ok(()) => { self.show(View::Scans, cx); (self.message, self.notice) = (None, Some(format!("{} is scanned {} from now on", self.name_of(&plan.target), rhythm(every, at)))) } Err(e) => self.message = Some(format!("The scan could not be planned. {e}")) }
             return cx.notify();
         }
         self.profile = self.draft_type();
@@ -220,7 +240,7 @@ impl Netsonde {
         (self.exclude, self.left_here) = (plan.exclude, own);
         if self.showing.is_some() { self.show_scan(None, cx) }
         self.scan(self.profile.clone(), cx);
-        if self.running.is_some() { self.show(self.last_device_view, cx) }
+        if self.here().is_some() || self.waits() { self.show(self.last_device_view, cx) }
     }
 
     fn save_type(&mut self, cx: &mut Context<Self>) {
@@ -332,8 +352,10 @@ impl Netsonde {
         fn pick(f: impl Fn(&mut Options) + 'static) -> Pick { Box::new(move |this, _, cx| { f(&mut this.draft.options); (this.draft.copied, this.draft.naming) = (false, false); cx.notify() }) }
         let line = |d: AnyElement, text: &'static str, tone: u32| div().flex().flex_wrap().items_center().gap_x_4().gap_y_2().child(d).child(div().flex_grow(1.).flex_shrink(1.).flex_basis(px(180.)).min_w_0().text_size(px(13.)).line_height(px(18.)).text_color(c(tone)).child(text));
 
+        let when = self.when_rows(cx).into_any_element();
         let mut form = div().flex().flex_col()
             .child(self.section("Where", &[], true, div().flex().flex_wrap().gap_4().child(self.address_field(true, cx)).child(self.address_field(false, cx)), cx))
+            .child(self.section("When", &[], false, when, cx))
             .child(self.section("Scan type", &[Part::Method, Part::Ports, Part::Versions], false, self.type_rows(cx), cx));
         if !o.finds_only() {
             let listed = matches!(o.ports, Ports::List(_));
@@ -349,6 +371,12 @@ impl Netsonde {
             let ports = div().flex().flex_col().gap(px(6.)).child(div().flex().flex_wrap().items_center().gap_3().child(ports)
                     .when(listed, |d| d.child(div().flex_grow(1.).flex_shrink(1.).flex_basis(px(180.)).min_w_0().h(px(36.)).px_3().flex().items_center().border_1().border_color(c(EDGE)).rounded(px(8.)).child(Input::new(&self.draft.list_input).appearance(false).px_0()))))
                 .when_some(self.draft.list_error.clone().filter(|_| listed), |d, e| d.child(div().text_size(px(13.)).text_color(c(HOT)).child(e)));
+            let udp = checkbox("udp", "UDP services, asks for administrator rights", o.udp).gap(px(10.)).child("UDP services too").child(icon("shield", 16., if self.no_rights().is_some() { OFF } else { SOFT }))
+                .map(|d| match self.no_rights().filter(|_| !o.udp) {
+                    Some(why) => d.text_color(c(OFF)).cursor_default().tooltip(tip(why)),
+                    None => d.tooltip(tip(format!("Asks {} UDP ports, such as DNS, DHCP, SNMP and VPN. Takes some minutes on a larger network, and Windows asks for administrator rights", UDP_PORTS.len()))).on_click(cx.listener(|this, _, _, cx| { this.draft.options.udp = !this.draft.options.udp; (this.draft.copied, this.draft.naming) = (false, false); cx.notify() })),
+                });
+            let ports = ports.child(div().pt_2().flex().child(udp));
             let identify = div().pt_2().flex().flex_wrap().gap_x_8().gap_y_2()
                 .child(checkbox("versions", "Services and versions", o.versions).gap(px(10.)).child("Services and versions").on_click(cx.listener(|this, _, _, cx| { this.draft.options.versions = !this.draft.options.versions; (this.draft.copied, this.draft.naming) = (false, false); cx.notify() })))
                 .child(checkbox("system", "Operating system, asks for administrator rights", o.system).gap(px(10.)).child("Operating system").child(icon("shield", 16., if self.no_rights().is_some() { OFF } else { SOFT }))
@@ -369,7 +397,22 @@ impl Netsonde {
             ("Fast", o.speed == Speed::Fast, None, pick(|o| o.speed = Speed::Fast))], cx).into_any_element();
         let text = match o.speed { Speed::Gentle => "One probe at a time. For old or fragile equipment, and very slow", Speed::Normal => "Careful on busy or unreliable networks", Speed::Fast => "Right for a healthy office network" };
         form = form.child(self.section("Speed", &[Part::Speed], false, line(speeds, text, SOFT), cx));
+
         div().id("new-scan-form").flex_1().min_h_0().mt(px(-8.)).mr(px(-24.)).pr_6().overflow_y_scroll().child(form).into_any_element()
+    }
+
+    fn when_rows(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        fn at(e: Option<Every>) -> Pick { Box::new(move |this, _, cx| { this.draft.every = e; cx.notify() }) }
+        let now = self.draft.every;
+        let week = matches!(now, Some(Every::Week(_)));
+        let first = self.choices("when", vec![("Now", now.is_none(), None, at(None)), ("Every hour", now == Some(Every::Hours(1)), None, at(Some(Every::Hours(1)))), ("Every 6 hours", now == Some(Every::Hours(6)), None, at(Some(Every::Hours(6)))),
+            ("Every day", now == Some(Every::Day), None, at(Some(Every::Day))), ("Workdays", now == Some(Every::Workdays), None, at(Some(Every::Workdays))), ("Every week", week, None, at(Some(Every::Week(0))))], cx).into_any_element();
+        let days = week.then(|| self.choices("days", ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].into_iter().enumerate().map(|(i, name)| (name, now == Some(Every::Week(i as u8)), None, at(Some(Every::Week(i as u8))))).collect(), cx).into_any_element());
+        let timed = matches!(now, Some(Every::Day | Every::Workdays | Every::Week(_)));
+        div().flex().flex_col().gap_3().child(div().flex().child(first))
+            .when(timed, |d| d.child(div().flex().flex_wrap().items_center().gap_3().children(days).child(div().text_color(c(SOFT)).child("at"))
+                .child(div().w(px(104.)).h(px(36.)).px_3().flex().items_center().border_1().border_color(c(EDGE)).rounded(px(8.)).child(Input::new(&self.draft.time_input).appearance(false).px_0()))))
+            .when(now.is_some(), |d| d.child(div().text_size(px(13.)).line_height(px(18.)).text_color(c(SOFT)).child("Runs also when Netsonde is closed, as long as this PC is on and you are signed in. If it was off, the scan is made up for. You get a notification when something changed")))
     }
 
     fn steps(&self, plan: &Plan) -> Vec<String> {
@@ -386,6 +429,7 @@ impl Netsonde {
             Ports::List(_) => out.push(format!("Check the ports you chose on {on}")),
         }
         if !o.finds_only() {
+            if o.udp { out.push(format!("Ask {} UDP ports on {on}", UDP_PORTS.len())) }
             if o.versions { out.push("Identify services and versions".into()) }
             if o.system { out.push("Work out the operating system".into()) }
             match o.scripts { Scripts::None => {} Scripts::Standard => out.push("Run the standard checks".into()), Scripts::Weaknesses => out.push("Test for known weaknesses".into()) }
@@ -397,7 +441,7 @@ impl Netsonde {
     pub fn new_scan_summary(&self, cx: &mut Context<Self>) -> AnyElement {
         let kind = self.draft_type();
         let plan = self.draft_plan(cx);
-        let blocked = self.blocked(&plan);
+        let blocked = self.blocked(&plan, cx);
         let last = self.draft.runs.iter().find(|r| r.options == kind.options).map(|r| match r.took { Some(s) => format!("Took {} {}", duration(s), day(r.started)), None => format!("Last run {}", day(r.started)) }).unwrap_or("Not run here yet".into());
         let mut top = div().id("new-scan-summary").flex_1().min_h_0().overflow_y_scroll().px_6().pt_5().pb_4().flex().flex_col().gap_5()
             .child(div().flex_none().child(div().text_size(px(20.)).line_height(px(24.)).font_weight(FontWeight::MEDIUM).child(kind.name.clone())).child(div().mt_1().text_color(c(SOFT)).child(last)));
@@ -426,10 +470,10 @@ impl Netsonde {
         let bottom = div().flex_none().px_6().pb_6().pt_4().flex().flex_col().gap_3()
             .when(ask, |d| d.child(checkbox("may-scan", "I have permission to scan these public addresses", self.draft.allowed).items_start().gap(px(10.)).child(div().flex_1().min_w_0().mt(px(-2.)).child("I have permission to scan these public addresses"))
                 .on_click(cx.listener(|this, _, _, cx| { this.draft.allowed = !this.draft.allowed; cx.notify() }))))
-            .when_some(blocked, |d, why| d.child(div().text_color(c(if self.sample || self.running.is_some() { SOFT } else { HOT })).child(why)))
+            .when_some(blocked, |d, why| d.child(div().text_color(c(if self.sample { SOFT } else { HOT })).child(why)))
             .child(text_button("start-scan", "Start scan").h(px(40.)).justify_center().gap_2().rounded(px(8.)).font_weight(FontWeight::SEMIBOLD)
                 .when(ready, |d| d.bg(c(LIME)).text_color(c(GROUND)).hover(|s| s.bg(c(0xc4f03f)))).when(!ready, |d| d.bg(c(RAISED)).text_color(c(DIM)).cursor_default())
-                .child(icon("radar", 18., if ready { GROUND } else { DIM })).child("Start scan").on_click(cx.listener(|this, _, window, cx| this.start_draft(window, cx))));
+                .child(icon(if self.draft.every.is_some() { "history" } else { "radar" }, 18., if ready { GROUND } else { DIM })).child(if self.draft.every.is_some() { "Plan this scan" } else { "Start scan" }).on_click(cx.listener(|this, _, window, cx| this.start_draft(window, cx))));
         let bottom = if self.draft.naming {
             bottom.child(div().flex().gap_2()
                     .child(div().flex_1().min_w_0().h(px(40.)).px_3().flex().items_center().border_1().border_color(c(EDGE)).rounded(px(8.)).child(Input::new(&self.draft.name_input).appearance(false).px_0()))

@@ -54,7 +54,7 @@ fn scan(ports: &str, coverage: &str) -> Scan {
 
 #[test] fn finds_changes_only_where_both_scans_looked() {
     let d = diff(&scan("22,80", "1-1000"), &scan("22,443", "1-1000"));
-    assert_eq!(d.devices.values().next().unwrap().changes, [Change::Closed(80), Change::Opened(443)]);
+    assert_eq!(d.devices.values().next().unwrap().changes, [Change::Closed(PortId::tcp(80)), Change::Opened(PortId::tcp(443))]);
     // 8080 was not looked at before; 80 is not looked at now.
     assert_eq!(diff(&scan("80", "1-1000"), &scan("8080", "8000-9000")).count(), 0);
     assert_eq!(diff(&scan("22", "1-1000"), &scan("22", "1-65535")).count(), 0);
@@ -151,7 +151,7 @@ fn scan(ports: &str, coverage: &str) -> Scan {
     let raw = r#""C:\Program Files (x86)\Nmap\nmap.exe" -sT -F -T4 -Pn -v --stats-every 1s -oX "C:\a -s b\x.xml" 10.0.0.3,20 10.0.1.9"#;
     assert_eq!(tidy_command(raw).unwrap(), "nmap -sT -F -T4 -Pn 10.0.0.3,20 10.0.1.9");
     assert_eq!(tidy_command(&raw.replace("b\\x.xml\"", "b\\x.xml")).unwrap(), "nmap -sT -F -T4 -Pn 10.0.0.3,20 10.0.1.9");
-    assert!(tidy_command("nmap x").is_none());
+    assert!(tidy_command("nmap x").as_deref() == Some("nmap x"));
 }
 
 #[test] fn unnamed_devices_say_what_is_known() {
@@ -165,7 +165,7 @@ fn device(last: u8, mac: &str, open: &[u16]) -> Host {
     Host { mac: (!mac.is_empty()).then(|| mac.into()), ports, ..Host::new([10, 0, 0, last].into()) }
 }
 fn at(started: i64, coverage: &str, hosts: Vec<Host>) -> Scan {
-    Scan { started, finished: None, args: String::new(), nmap_version: String::new(), coverage: Coverage::parse(coverage), hosts, complete: true, scripts: vec![], checked: None }
+    Scan { started, finished: None, args: String::new(), nmap_version: String::new(), coverage: Coverage::parse(coverage), udp: Default::default(), hosts, complete: true, scripts: vec![], checked: None }
 }
 
 #[test] fn a_device_that_missed_a_scan_is_not_new() {
@@ -181,7 +181,7 @@ fn at(started: i64, coverage: &str, hosts: Vec<Host>) -> Scan {
     let seen = |a: Vec<Host>, b: Vec<Host>| Timeline::new(&[at(1, "1-100", a), at(2, "1-100", b)]).compare(1);
     // A new address from the router, with a port opened meanwhile.
     let c = seen(vec![device(8, "AA", &[])], vec![device(9, "AA", &[22])]);
-    assert_eq!(c.devices[&device(9, "", &[]).addr].changes, [Change::Opened(22)]);
+    assert_eq!(c.devices[&device(9, "", &[]).addr].changes, [Change::Opened(PortId::tcp(22))]);
     // Another device at a known address is new.
     assert_eq!(seen(vec![device(8, "AA", &[])], vec![device(8, "CC", &[])]).count(), 1);
     // Behind a repeater, one hardware address stands for several devices, so a new one must still be reported.
@@ -195,7 +195,7 @@ fn at(started: i64, coverage: &str, hosts: Vec<Host>) -> Scan {
     let t = Timeline::new(&scans);
     let d = |i| t.compare(i).devices.into_values().next().unwrap();
     assert!(d(1).changes.is_empty() && d(3).changes.is_empty());
-    assert_eq!((d(2).changes, d(2).since, d(2).closed[0].number), (vec![Change::Closed(2179), Change::Opened(8000)], Some(1), 2179));
+    assert_eq!((d(2).changes, d(2).since, d(2).closed[0].number), (vec![Change::Closed(PortId::tcp(2179)), Change::Opened(PortId::tcp(8000))], Some(1), 2179));
 }
 
 #[test] fn ports_are_checked_and_tidied() {
@@ -208,10 +208,10 @@ fn at(started: i64, coverage: &str, hosts: Vec<Host>) -> Scan {
 #[test] fn options_give_the_right_command_and_survive_storage() {
     let command = |o: Options| display_command(&plan("10.0.0.0/24", o), false, false).replace(" -PS22,53,80,135,139,443,445,515,3389,8080,9100", "");
     assert_eq!(Profile::ALL.map(|p| command(p.options())), ["nmap -sn -T4 10.0.0.0/24", "nmap -sT -F -T4 10.0.0.0/24", "nmap -sT -sV -T4 10.0.0.0/24", "nmap -sT -p- -sV -T4 10.0.0.0/24"]);
-    let own = Options { ports: Ports::parse("22,80").unwrap(), versions: false, scripts: Scripts::Weaknesses, speed: Speed::Gentle, system: false, half_open: false };
+    let own = Options { ports: Ports::parse("22,80").unwrap(), versions: false, scripts: Scripts::Weaknesses, speed: Speed::Gentle, system: false, half_open: false, udp: false };
     assert_eq!(command(own.clone()), "nmap -sT -p 22,80 --script \"vuln and not (external or dos)\" -T2 10.0.0.0/24");
     // Looking for devices leaves no room for anything about ports.
-    assert_eq!(command(Options { ports: Ports::None, versions: true, scripts: Scripts::Standard, speed: Speed::Normal, system: false, half_open: false }), "nmap -sn -T3 10.0.0.0/24");
+    assert_eq!(command(Options { ports: Ports::None, versions: true, scripts: Scripts::Standard, speed: Speed::Normal, system: false, half_open: false, udp: false }), "nmap -sn -T3 10.0.0.0/24");
     for o in Profile::ALL.map(Profile::options).into_iter().chain([own]) { assert_eq!(Options::decode(&o.encode()), Some(o)) }
     for bad in ["", "100", "list:-iL;ports;none;fast", "100;ports;none;fast;x", "100;ports;evil;fast"] { assert_eq!(Options::decode(bad), None) }
 }
@@ -278,4 +278,42 @@ fn tables_show_the_hostname_first() {
     assert_eq!(h.table_name(), "Lobby");
     let pc = Host { this_pc: true, hostname: Some("DESK-1".into()), model: Some("Precision".into()), ..Host::new([10, 0, 0, 2].into()) };
     assert_eq!(shown(&pc), ("DESK-1".into(), Some("this PC".into())));
+}
+
+#[test]
+fn udp_ports_are_ports_of_their_own() {
+    let scan = |start: i64, udp: &str, ports: &str| parse_xml(format!("<nmaprun args='nmap -sT -sU' start='{start}'><scaninfo type='connect' protocol='tcp' services='53,80'/><scaninfo type='udp' protocol='udp' services='{udp}'/><host><status state='up'/><address addr='10.0.0.1' addrtype='ipv4'/><ports>{ports}</ports></host><runstats><finished time='9' exit='success'/></runstats></nmaprun>").as_bytes()).unwrap();
+    let port = |proto: &str, n: u16, state: &str| format!("<port protocol='{proto}' portid='{n}'><state state='{state}'/></port>");
+    let a = scan(1, "53,161", &(port("tcp", 53, "open") + &port("udp", 161, "open|filtered") + &port("udp", 53, "open")));
+    assert_eq!(a.hosts[0].open_ports().map(|p| p.id().to_string()).collect::<Vec<_>>(), ["53", "53/udp"], "silence is not open");
+    assert_eq!((a.hosts[0].open_tcp().count(), a.looked_at(PortId::udp(161)), a.looked_at(PortId::udp(80)), a.looked_at(PortId::tcp(80))), (1, true, false, true));
+    assert!(a.hosts[0].matches("port:53/udp") && !a.hosts[0].matches("port:161/udp"));
+    // Another scan, over TCP only, says nothing about UDP.
+    let mut b = scan(2, "", &port("tcp", 53, "open"));
+    b.udp = Coverage::default();
+    let c = scan(3, "53,161", &(port("tcp", 53, "open") + &port("udp", 161, "open") + &port("udp", 53, "open|filtered")));
+    let d = scan(4, "53,161", &(port("tcp", 53, "open") + &port("udp", 161, "closed")));
+    let changes = |scans: &[Scan]| Timeline::new(scans).compare(scans.len() - 1).devices.into_values().next().unwrap().changes;
+    assert!(changes(&[a.clone(), b.clone()]).is_empty());
+    assert_eq!(changes(&[a.clone(), b, c.clone()]), [Change::Opened(PortId::udp(161))], "53 only kept silent");
+    assert_eq!(changes(&[a, c, d]), [Change::Closed(PortId::udp(161))], "that one said no");
+    for ch in [Change::Opened(PortId::udp(161)), Change::Closed(PortId::tcp(80))] { assert_eq!(Change::decode(&ch.encode()), Some(ch)) }
+}
+
+#[test]
+fn udp_goes_into_the_command() {
+    let plan = Plan { target: Target::parse("10.0.0.0/24").unwrap(), exclude: None, options: Options { udp: true, ..Profile::Quick.options() } };
+    assert!(plan.options.needs_rights() && Options::decode(&plan.options.encode()).as_ref() == Some(&plan.options));
+    let text = |open: &[u16]| look_args(&plan, &[[10, 0, 0, 1].into()], &Coverage::of(open), std::path::Path::new("x.xml")).iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ");
+    assert!(text(&[22, 80]).starts_with("-sT -sU -p T:22,80,U:53,67,"), "{}", text(&[22, 80]));
+    assert!(text(&[]).starts_with("-sU -p U:53,67,") && !text(&[]).contains("-sn") && !text(&[]).contains("-sT"));
+    assert!(display_command(&plan, true, true).contains("-p T:(open ports found),U:53,"));
+}
+
+#[test]
+fn shows_the_command_of_foreign_scans_as_it_was() {
+    let tidy = |a: &str| tidy_command(a);
+    assert_eq!(tidy("nmap -T4 -A -v 10.0.0.0/24").as_deref(), Some("nmap -T4 -A -v 10.0.0.0/24"));
+    assert_eq!(tidy(r#""C:\Program Files (x86)\Nmap\nmap.exe" -sn 10.0.0.1"#).as_deref(), Some("nmap -sn 10.0.0.1"));
+    assert_eq!((tidy(""), tidy(" -sV"), tidy("something else")), (None, None, None));
 }

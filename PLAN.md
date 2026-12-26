@@ -63,6 +63,7 @@ Section 3 of the Nmap Public Source License counts a program as a derivative wor
 - **Npcap** may not be bundled without permission. The app detects it and links to the official download.
 - We do not bundle Nmap either; we use the installed copy.
 
+- **Signing:** the SignPath Foundation signs open source for free, but not tools that look for open ports or missing passwords, so not Netsonde (its terms, read on 26 December 2026).
 - **Vendor list:** read from the installed Nmap since 25 December 2026. The lists of the IEEE would be more current, but their terms have to be checked first, and the site refuses automated downloads.
 - **Libraries:** Settings lists the name of each library's licence. The full texts go into the zip as `Licences.txt`; 14 libraries name a licence but come without its text.
 
@@ -113,7 +114,7 @@ Steps 3 to 5 are a loop and take most of the time, so the triage screen comes fi
 Known limits of network scanning for now:
 
 - Devices are followed by hardware address on the local network. On other networks only the IP address is known, so a device that gets a new one shows as new.
-- A cancelled scan saves nothing. On a large network it should keep what it found.
+- A stopped scan is kept but not compared, so changes in it are not pointed out.
 - No IPv6 yet.
 - A device is new only if none of the last 23 scans had it, and gone once it misses 3 in a row. Phones that change their hardware address on the same network will still show as new.
 - An old Nmap has an old vendor list, so newer devices have no vendor. A current Nmap brings a current list.
@@ -218,6 +219,8 @@ Each one ends in something that runs.
 | | *Installer, 2026-12-25* | *Done: a setup window in Netsonde's own style, 22.6 MB, for one person or for everyone, with updating, uninstalling and a silent mode. Not signed* |
 | | *Updates, 2026-12-26* | *Done: looks for a newer release on GitHub, downloads it when asked, checks its checksum, updates and opens again. Tested with a made-up release. The first update from GitHub itself is the one to alpha.3* |
 | | *More devices found, 2026-12-26* | *Done: the questions that find devices are spread out, because Wi-Fi dropped many of them when all were sent at once; the search goes on while new devices turn up, and late ones have their ports checked. On one home network 13 devices instead of 7, in 22 seconds instead of 12* |
+| | *Several scans, stopping, planned scans, 2026-12-26* | *Done: up to three networks side by side with a waiting list; stopped scans keep what they found; a question before closing; scans planned through Windows' Task Scheduler with notifications. Not part of it: UDP, plans with administrator rights* |
+| | *Import, UDP, cabling, 2026-12-26* | *Done: scans from Nmap and Zenmap, sorted by when they were made; 36 UDP ports with changes of their own; cabling read from managed switches over SNMP 2c. The cabling was tested with a made-up switch only. Not part of it: SNMP 3, scripts over UDP* |
 | M1 | Core: builder, parser, runner, cancel, storage | Tests pass on real, truncated and malformed XML |
 | M2 | Main UI: scan bar, live host list, port table, details | A full scan can be done without the command line |
 | M3 | Design pass: theme, icons, empty states, palette | Screens agreed in both themes |

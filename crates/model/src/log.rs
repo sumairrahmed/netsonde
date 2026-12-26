@@ -1,6 +1,6 @@
 //! Everything that changed over the kept scans, and what each changed port or device looked like in every one of them.
 use crate::since_label;
-use netsonde_core::{Change, Expected, Host, Kind, Port, Rules, Scan, Timeline};
+use netsonde_core::{Change, Expected, Host, Kind, Port, PortId, Rules, Scan, Timeline};
 use std::{collections::HashMap, net::IpAddr};
 
 /// How a port or a device was found by one scan.
@@ -17,7 +17,7 @@ pub struct Track {
     pub addr: IpAddr,
     pub kind: Kind,
     /// None for the device itself.
-    pub port: Option<u16>,
+    pub port: Option<PortId>,
     pub service: String,
     /// Where the device is in the latest scan, if it is there.
     pub now: Option<IpAddr>,
@@ -58,11 +58,11 @@ pub struct Log {
 /// "at 09:14 today" or "on 12 December".
 fn on(ts: i64, now: i64) -> String { let l = since_label(ts, now); if l.ends_with(" today") { format!("at {l}") } else { format!("on {l}") } }
 
-fn list(ports: &[u16]) -> String {
+fn list(ports: &[PortId]) -> String {
     match ports {
         [] => "No open ports found".into(),
         [p] => format!("Port {p} is open"),
-        [first @ .., last] if first.len() < 4 => format!("Ports {} and {last} are open", first.iter().map(u16::to_string).collect::<Vec<_>>().join(", ")),
+        [first @ .., last] if first.len() < 4 => format!("Ports {} and {last} are open", first.iter().map(PortId::to_string).collect::<Vec<_>>().join(", ")),
         many => format!("{} ports are open", many.len()),
     }
 }
@@ -73,7 +73,7 @@ impl Log {
         let line = Timeline::with(scans, rules);
         let mut log = Log { scans: about.iter().zip(scans).map(|(a, s)| (a.0, s.started)).collect(), first: scans.len().saturating_sub(keep), gone_after: rules.gone_after, ..Default::default() };
         // Which track a port of the device at an address belongs to, in each scan.
-        let mut index: HashMap<(usize, IpAddr, Option<u16>), usize> = HashMap::new();
+        let mut index: HashMap<(usize, IpAddr, Option<PortId>), usize> = HashMap::new();
         for at in (log.first.max(1)..scans.len()).rev() {
             let result = line.compare(at);
             let versions = scans[at].args.contains("-sV");
@@ -81,8 +81,8 @@ impl Log {
             for h in &scans[at].hosts {
                 let Some(d) = result.devices.get(&h.addr) else { continue };
                 found.extend(d.changes.iter().map(|&ch| (h, ch, at, match ch {
-                    Change::Opened(n) => h.open_ports().find(|p| p.number == n),
-                    Change::Closed(n) => d.closed.iter().find(|p| p.number == n),
+                    Change::Opened(n) => h.open_ports().find(|p| p.id() == n),
+                    Change::Closed(n) => d.closed.iter().find(|p| p.id() == n),
                     _ => None,
                 })));
             }
@@ -99,7 +99,7 @@ impl Log {
                         match (there, number) {
                             (Some(_), None) => Cell::Yes,
                             (None, None) => if line.skipped(h.addr, j) { Cell::Unknown } else { Cell::No },
-                            (Some(o), Some(n)) if !o.quiet && scans[j].coverage.contains(n) => if o.open_ports().any(|p| p.number == n) { Cell::Yes } else { Cell::No },
+                            (Some(o), Some(n)) if !o.quiet && scans[j].looked_at(n) => if o.open_ports().any(|p| p.id() == n) { Cell::Yes } else if n.udp && !o.ports.iter().any(|p| p.id() == n && p.state == "closed") { Cell::Unknown } else { Cell::No },
                             _ => Cell::Unknown,
                         }
                     }).collect();
@@ -108,7 +108,7 @@ impl Log {
                 };
                 let detail = match (change, port) {
                     (Change::NewDevice, _) if h.quiet || scans[at].coverage.count() == 0 => "Its ports were not checked".into(),
-                    (Change::NewDevice, _) => list(&h.open_ports().map(|p| p.number).collect::<Vec<_>>()),
+                    (Change::NewDevice, _) => list(&h.open_ports().map(Port::id).collect::<Vec<_>>()),
                     (Change::Opened(_), _) if !versions => "This scan did not check versions".into(),
                     (_, Some(p)) => p.detail(),
                     _ => String::new(),
@@ -188,7 +188,7 @@ impl Log {
 
     pub fn sentence(&self, e: &Event, now: i64) -> String {
         let t = &self.tracks[e.track];
-        let port = |p: u16| if t.service.is_empty() { format!("Port {p}") } else { format!("Port {p} ({})", t.service) };
+        let port = |p: PortId| if t.service.is_empty() { format!("Port {p}") } else { format!("Port {p} ({})", t.service) };
         let before = self.before(e).map(|i| on(self.scans[i].1, now)).unwrap_or_else(|| "before".into());
         let later = self.undone(e).map(|i| on(self.scans[i].1, now));
         let (text, again) = match e.change {
@@ -237,7 +237,7 @@ mod tests {
         let net = sample::network(22);
         assert_eq!((1..13).map(|i| l.events.iter().filter(|e| e.scan == i).count()).collect::<Vec<_>>(), net.history.iter().map(|h| h.1).collect::<Vec<_>>());
         assert_eq!((net.changes_left(), net.to_review()), (5, 5));
-        let find = |name: &str, port| l.tracks.iter().find(|t| t.name == name && t.port == port).unwrap();
+        let find = |name: &str, port: Option<u16>| l.tracks.iter().find(|t| t.name == name && t.port == port.map(PortId::tcp)).unwrap();
         assert_eq!([cells(find("db-01", Some(80))), cells(find("printer-02", Some(443))), cells(find("db-01", Some(3306)))], ["0000001110000", "1111111111110", "0000000000001"]);
         // Two differences between any scan and the next are the changes that scan found.
         for to in 1..13 { assert_eq!((0..12).filter(|&t| l.differs(t, to - 1, to)).count(), l.events.iter().filter(|e| e.scan == to).count()) }
@@ -251,12 +251,12 @@ mod tests {
         let l = log(&sample::history(22), 200);
         let now = crate::now();
         let e = |name: &str, change| l.events.iter().find(|e| e.name == name && e.change == change).unwrap();
-        assert!(l.note(e("db-01", Change::Opened(80)), now).starts_with("Closed again on "));
-        assert!(l.note(e("db-01", Change::Closed(80)), now).starts_with("Was open since "));
-        assert!(l.note(e("printer-02", Change::Closed(443)), now).starts_with("Open since at least "));
-        assert_eq!(l.note(e("db-01", Change::Opened(3306)), now), "MySQL 8.0");
+        assert!(l.note(e("db-01", Change::Opened(PortId::tcp(80))), now).starts_with("Closed again on "));
+        assert!(l.note(e("db-01", Change::Closed(PortId::tcp(80))), now).starts_with("Was open since "));
+        assert!(l.note(e("printer-02", Change::Closed(PortId::tcp(443))), now).starts_with("Open since at least "));
+        assert_eq!(l.note(e("db-01", Change::Opened(PortId::tcp(3306))), now), "MySQL 8.0");
         assert_eq!(l.note(e("Unknown device", Change::NewDevice), now), "Ports 22, 80 and 8080 are open");
-        assert!(l.sentence(e("db-01", Change::Opened(3306)), now).starts_with("Port 3306 (mysql) opened. It was closed on "));
+        assert!(l.sentence(e("db-01", Change::Opened(PortId::tcp(3306))), now).starts_with("Port 3306 (mysql) opened. It was closed on "));
     }
 
     #[test] fn a_scan_that_did_not_look_says_nothing() {
@@ -312,7 +312,7 @@ mod tests {
         let db: IpAddr = "192.168.10.22".parse().unwrap();
         let mut about = sample::marks(&scans);
         assert_eq!(Log::new(&scans, &about, 200, &Rules::default()).to_review(), 5);
-        about[12].1.changes.insert((db, Change::Opened(3306)));
+        about[12].1.changes.insert((db, Change::Opened(PortId::tcp(3306))));
         assert_eq!(Log::new(&scans, &about, 200, &Rules::default()).to_review(), 4);
         about[12].1.devices.insert("192.168.10.21".parse().unwrap());
         assert_eq!(Log::new(&scans, &about, 200, &Rules::default()).to_review(), 3);

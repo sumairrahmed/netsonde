@@ -40,7 +40,7 @@ pub enum Scripts { None, Standard, Weaknesses }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Speed { Gentle, Normal, Fast }
 
-/// How to scan. Only the last two need administrator rights.
+/// How to scan. Only the last three need administrator rights.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Options {
     pub ports: Ports, pub versions: bool, pub scripts: Scripts, pub speed: Speed,
@@ -48,12 +48,19 @@ pub struct Options {
     pub system: bool,
     /// Never completes a connection, so that fewer services take note of it.
     pub half_open: bool,
+    /// Asks some ports over UDP too.
+    pub udp: bool,
 }
+
+/// The ports asked over UDP: names, times, addresses, management, phones, remote access and industry. More would take
+/// very long, because a device that does not want to answer says nothing at all.
+pub const UDP_PORTS: [u16; 36] = [53, 67, 69, 88, 111, 123, 137, 138, 161, 162, 177, 389, 427, 443, 500, 514, 520, 623, 1194, 1434, 1604, 1645, 1701, 1812, 1900, 2049, 3478, 4500, 5060, 5093, 5353, 5355, 5683, 11211, 27015, 47808];
+fn udp_text() -> String { UDP_PORTS.map(|p| p.to_string()).join(",") }
 
 impl Options {
     pub fn finds_only(&self) -> bool { self.ports == Ports::None }
     /// Nmap has to send packets of its own for these, which Windows only lets administrators do.
-    pub fn needs_rights(&self) -> bool { !self.finds_only() && (self.system || self.half_open) }
+    pub fn needs_rights(&self) -> bool { !self.finds_only() && (self.system || self.half_open || self.udp) }
     /// Whether Netsonde may find the open ports itself. It completes connections and tries many at once.
     pub fn ports_first(&self) -> bool { !self.finds_only() && !self.half_open && self.speed != Speed::Gentle }
 
@@ -66,9 +73,11 @@ impl Options {
         let scripts = match self.scripts { Scripts::None => "none", Scripts::Standard => "standard", Scripts::Weaknesses => "weaknesses" };
         let speed = match self.speed { Speed::Gentle => "gentle", Speed::Normal => "normal", Speed::Fast => "fast" };
         let rights = match (self.system, self.half_open) { (false, false) => "", (true, false) => ";system", (false, true) => ";half-open", (true, true) => ";system+half-open" };
-        format!("{};{scripts};{speed}{rights}", if self.versions { "versions" } else { "ports" })
+        let udp = if self.udp { ";udp" } else { "" };
+        format!("{};{scripts};{speed}{rights}{udp}", if self.versions { "versions" } else { "ports" })
     }
     pub fn decode(text: &str) -> Option<Self> {
+        let (text, udp) = text.strip_suffix(";udp").map_or((text, false), |t| (t, true));
         let (text, (system, half_open)) = [(";system+half-open", (true, true)), (";system", (true, false)), (";half-open", (false, true))].into_iter().find_map(|(end, r)| Some((text.strip_suffix(end)?, r))).unwrap_or((text, (false, false)));
         let [ports, versions, scripts, speed] = text.split(';').collect::<Vec<_>>().try_into().ok()?;
         Some(Self {
@@ -76,7 +85,7 @@ impl Options {
             versions: match versions { "versions" => true, "ports" => false, _ => return None },
             scripts: match scripts { "none" => Scripts::None, "standard" => Scripts::Standard, "weaknesses" => Scripts::Weaknesses, _ => return None },
             speed: match speed { "gentle" => Speed::Gentle, "normal" => Speed::Normal, "fast" => Speed::Fast, _ => return None },
-            system, half_open,
+            system, half_open, udp,
         })
     }
 }
@@ -107,7 +116,7 @@ impl Profile {
             Profile::Services => (Ports::Common1000, true),
             Profile::AllPorts => (Ports::All, true),
         };
-        Options { ports, versions, scripts: Scripts::None, speed: Speed::Fast, system: false, half_open: false }
+        Options { ports, versions, scripts: Scripts::None, speed: Speed::Fast, system: false, half_open: false, udp: false }
     }
     pub fn named(label: &str) -> Option<Self> { Self::ALL.into_iter().find(|p| p.label() == label) }
 }
@@ -144,10 +153,12 @@ fn discovery(target: &Target) -> &'static [&'static str] {
 fn flags(plan: &Plan, found: bool) -> Vec<(Part, Vec<String>)> {
     let o = &plan.options;
     // -sT: connect scan, which needs neither administrator rights nor Npcap. -sS needs both.
+    let udp = o.udp && !o.finds_only();
     let mut out: Vec<(Part, Vec<String>)> = vec![(Part::Method, vec![if o.finds_only() { "-sn" } else if o.half_open { "-sS" } else { "-sT" }.into()])];
+    if udp { out[0].1.push("-sU".into()) }
     let mut add = |part, words: &[&str]| if !words.is_empty() { out.push((part, words.iter().map(|w| w.to_string()).collect())) };
     if !o.finds_only() {
-        match &o.ports { Ports::None | Ports::Common1000 => {} Ports::Common100 => add(Part::Ports, &["-F"]), Ports::All => add(Part::Ports, &["-p-"]), Ports::List(l) => add(Part::Ports, &["-p", l]) }
+        match &o.ports { Ports::None | Ports::Common1000 => {} Ports::Common100 => add(Part::Ports, &["-F"]), Ports::All if udp => add(Part::Ports, &["-p", &format!("T:1-65535,U:{}", udp_text())]), Ports::List(l) if udp => add(Part::Ports, &["-p", &format!("T:{l},U:{}", udp_text())]), Ports::All => add(Part::Ports, &["-p-"]), Ports::List(l) => add(Part::Ports, &["-p", l]) }
         if o.versions { add(Part::Versions, &["-sV"]) }
         if o.system { add(Part::Versions, &["-O"]) }
         match o.scripts { Scripts::None => {} Scripts::Standard => add(Part::Scripts, &["-sC"]), Scripts::Weaknesses => add(Part::Scripts, &["--script", WEAKNESSES]) }
@@ -175,13 +186,19 @@ pub fn scan_args(plan: &Plan, found: Option<&[Ipv4Addr]>, xml: &Path) -> Vec<OsS
 pub fn look_args(plan: &Plan, devices: &[Ipv4Addr], open: &Coverage, xml: &Path) -> Vec<OsString> {
     let mut parts = flags(plan, true);
     let ports = open.text();
-    if ports.is_empty() {
+    let udp = plan.options.udp;
+    if ports.is_empty() && udp {
+        parts.retain(|p| !matches!(p.0, Part::Method | Part::Ports));
+        parts.insert(0, (Part::Method, vec!["-sU".into()]));
+        parts.insert(1, (Part::Ports, vec!["-p".into(), format!("U:{}", udp_text()), "--max-retries".into(), "2".into()]));
+    } else if ports.is_empty() {
         parts.retain(|p| matches!(p.0, Part::Speed | Part::Discovery | Part::Exclude));
         parts.insert(0, (Part::Method, vec!["-sn".into()]));
     } else if ports.len() < 8000 {
         // A device that says yes to everything would make the list too long for a command, and is asked the usual way.
         parts.retain(|p| p.0 != Part::Ports);
         // They answered a moment ago, so there is no need to ask many times.
+        let ports = if udp { format!("T:{ports},U:{}", udp_text()) } else { ports };
         parts.insert(1, (Part::Ports, vec!["-p".into(), ports, "--max-retries".into(), "2".into()]));
     }
     // Names are looked up by Netsonde at the same time as everything else.
@@ -210,7 +227,7 @@ pub fn command_parts(plan: &Plan) -> Vec<(Part, String)> {
 /// and with `ports_first` neither are the ports.
 pub fn display_command(plan: &Plan, finds_first: bool, ports_first: bool) -> String {
     let parts = command_parts(plan).into_iter().map(|(p, text)| match p {
-        Part::Ports if ports_first => "-p (open ports found)".into(),
+        Part::Ports if ports_first => if plan.options.udp { format!("-p T:(open ports found),U:{}", udp_text()) } else { "-p (open ports found)".into() },
         Part::Discovery if finds_first => "-Pn".into(),
         Part::Targets if finds_first => format!("(devices found on {text})"),
         _ => text,
@@ -218,12 +235,20 @@ pub fn display_command(plan: &Plan, finds_first: bool, ports_first: bool) -> Str
     std::iter::once("nmap".to_string()).chain(parts).collect::<Vec<_>>().join(" ")
 }
 
-/// The command nmap recorded in its results, again without the plumbing.
+/// The command nmap recorded in its results: without the plumbing if it was run from here, and as it is otherwise.
 pub fn tidy_command(args: &str) -> Option<String> {
-    let start = args.find(" -s")?;
-    let (flags, rest) = args[start + 1..].split_once(" -v --stats-every 1s -oX ")?;
-    let (_, targets) = rest.rsplit_once(".xml")?;
-    Some(format!("nmap {flags} {}", targets.trim_start_matches(['"', ' '])))
+    let own = || {
+        let start = args.find(" -s")?;
+        let (flags, rest) = args[start + 1..].split_once(" -v --stats-every 1s -oX ")?;
+        let (_, targets) = rest.rsplit_once(".xml")?;
+        Some(format!("nmap {flags} {}", targets.trim_start_matches(['"', ' '])))
+    };
+    own().or_else(|| {
+        // The program may be there with its whole path, in quotes if that has spaces.
+        let args = args.trim();
+        let (program, rest) = match args.strip_prefix('"') { Some(a) => a.split_once('"')?, None => args.split_once(' ')? };
+        program.to_lowercase().trim_end_matches(".exe").ends_with("nmap").then(|| format!("nmap {}", rest.trim()))
+    })
 }
 
 /// The addresses a recorded command left out.

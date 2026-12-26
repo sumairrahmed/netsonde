@@ -2,6 +2,7 @@
 mod answers;
 mod ask;
 mod live;
+pub mod snmp;
 mod net;
 mod ports;
 pub mod rights;
@@ -193,10 +194,12 @@ impl Job {
         let began = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         let nets = if self.plan.target.is_this_pc() { vec![] } else { local_networks(false) };
         let teller = live.tell(self.plan.clone(), began, nets.clone(), xml.into(), self.process.tx.clone());
-        let result = self.scan(xml, &live, began, nets);
+        let result = self.scan(xml, &live, began, nets.clone());
         live.end();
         // So that nothing about it comes after its end.
         let _ = teller.join();
+        // A scan that was stopped gives what it had by then.
+        if self.process.cancelled.load(Ordering::SeqCst) && !result.as_ref().is_ok_and(|f| f.scan.complete) && let Some(part) = live.part(&self.plan, began, &nets, xml) { return Ok(part) }
         result
     }
 
@@ -276,7 +279,8 @@ impl Job {
                     (seen.lock().unwrap().keys().copied().collect(), done)
                 });
                 let busy: Vec<Ipv4Addr> = c.devices.iter().filter(|d| !d.1.is_empty()).map(|d| *d.0).collect();
-                let list = if busy.is_empty() { c.devices.keys().copied().collect() } else { busy };
+                // Over UDP every device is asked, whatever it has open otherwise.
+                let list = if busy.is_empty() || self.plan.options.udp { c.devices.keys().copied().collect() } else { busy };
                 let request = if list.is_empty() { Request { plan: self.plan.clone(), devices: vec![], ports: None } } else {
                     let mut ports = c.open();
                     // How a closed port answers says as much about the system as an open one.
@@ -291,7 +295,9 @@ impl Job {
                 let mut found: Vec<Ipv4Addr> = seen.lock().unwrap().keys().copied().collect();
                 found.sort();
                 // With nothing found, nmap has a look of its own, so that an empty result is not Netsonde's mistake.
-                Request { plan: self.plan.clone(), devices: found, ports: None }
+                // The number of ports in a scan type is meant for TCP. Nmap would ask as many over UDP, which takes hours.
+                let ports = if self.plan.options.udp && !found.is_empty() { ports::wanted(&self.process.nmap, &self.plan.options.ports).map(|p| Coverage::of(&p)) } else { None };
+                Request { plan: self.plan.clone(), devices: found, ports }
             }
         };
         // Those that turned up while nmap was busy have their ports looked at too.
@@ -406,7 +412,8 @@ impl Job {
                 if let Some((a, p)) = open { if let Some(c) = live.checked.lock().unwrap().as_mut() { c.devices.entry(a).or_default().push(p) } tell(Event::OpenPort(a.into(), p)) } else { tell(Event::Progress { phase: "Looking for open ports".into(), percent: share * 100. }) }
             }));
         }
-        *live.checked.lock().unwrap() = Some(c.clone());
+        // Stopped in the middle, the last round gives nothing, but what it had found by then is there already.
+        if !stop() { *live.checked.lock().unwrap() = Some(c.clone()); }
         if before > 0 { return c }
         let open: usize = c.devices.values().map(Vec::len).sum();
         tell(Event::Line(format!("Netsonde tried {} ports on each of {} devices and found {open} open, in {:.1} seconds. Nmap looks at those now", wanted.len(), c.devices.len(), begun.elapsed().as_secs_f32())));
@@ -524,13 +531,26 @@ mod tests {
     }
 
     #[test] fn left_out_addresses_and_own_options_reach_nmap() {
-        let options = Options { ports: Ports::parse("135,445").unwrap(), versions: false, scripts: Scripts::Standard, speed: Speed::Normal, system: false, half_open: false };
+        let options = Options { ports: Ports::parse("135,445").unwrap(), versions: false, scripts: Scripts::Standard, speed: Speed::Normal, system: false, half_open: false, udp: false };
         let p = Plan { exclude: Target::parse("127.0.0.3 127.0.0.9-12").ok(), ..plan(Target::parse("127.0.0.2-4").unwrap(), options) };
         let Some(end) = run(&p) else { return };
         assert!(end.scan.complete);
         assert_eq!(end.scan.hosts.iter().map(|h| h.addr.to_string()).collect::<Vec<_>>(), ["127.0.0.2", "127.0.0.4"]);
         assert_eq!(end.scan.coverage.count(), 2);
         assert_eq!(netsonde_core::left_out(&end.scan.args), p.exclude);
+    }
+
+    #[test] fn a_stopped_scan_gives_what_it_had() {
+        let Some(nmap) = find_nmap() else { eprintln!("nmap not installed, skipped"); return };
+        let (h, rx) = start(&nmap, &plan(Target::parse("127.0.0.2-3").unwrap(), Profile::Services.options()), true, true).unwrap();
+        let (mut had, mut end) = (0, None);
+        for e in rx { match e { Event::SoFar(s) => { had = s.hosts.len(); if s.hosts.iter().any(|h| h.open_ports().count() > 0) { h.cancel() } } Event::Finished(r) => end = Some(r), _ => {} } }
+        let f = end.unwrap().unwrap();
+        assert!(f.cancelled && !f.scan.complete && had > 0 && f.scan.hosts.len() >= had && f.scan.started > 0);
+        // It can be read back from the file, with the devices that only Netsonde had found.
+        let mut again = parse_xml(&f.xml).unwrap();
+        again.add_checked(f.scan.checked.clone().unwrap());
+        assert!(!again.complete && again.started == f.scan.started && again.hosts.len() == f.scan.hosts.len());
     }
 
     #[test] fn two_looks_become_one() {
@@ -566,7 +586,7 @@ mod tests {
     }
 
     #[test] fn the_weakness_checks_are_accepted() {
-        let options = Options { ports: Ports::parse("445").unwrap(), versions: false, scripts: Scripts::Weaknesses, speed: Speed::Fast, system: false, half_open: false };
+        let options = Options { ports: Ports::parse("445").unwrap(), versions: false, scripts: Scripts::Weaknesses, speed: Speed::Fast, system: false, half_open: false, udp: false };
         let Some(end) = run(&plan(Target::parse("127.0.0.2").unwrap(), options)) else { return };
         assert!(end.scan.complete && end.scan.hosts.len() == 1);
         assert!(tidy_command(&end.scan.args).unwrap().contains("not (external or dos)"));

@@ -313,7 +313,7 @@ mod tests {
     #[test] fn the_newest_answer_of_each_device_counts() {
         let run = |at, args: &str, addrs: &[&str], after: &str| {
             let hosts: Vec<Host> = addrs.iter().map(|a| { let mut h = host(vec![port(443, &[("ssl-cert", &cert("2020-01-01", after, "x"))])], &[]); h.addr = a.parse().unwrap(); h }).collect();
-            Asked { at, scripts: vec!["ssl-cert".into()], args: args.into(), hosts: hosts.iter().map(|h| h.addr).chain(["10.0.0.9".parse().unwrap()]).collect(), scan: Scan { started: at, finished: None, args: String::new(), nmap_version: String::new(), coverage: Default::default(), hosts, complete: true, checked: None, scripts: vec![] } }
+            Asked { at, scripts: vec!["ssl-cert".into()], args: args.into(), hosts: hosts.iter().map(|h| h.addr).chain(["10.0.0.9".parse().unwrap()]).collect(), scan: Scan { started: at, finished: None, args: String::new(), nmap_version: String::new(), coverage: Default::default(), udp: Default::default(), hosts, complete: true, checked: None, scripts: vec![] } }
         };
         let runs = [run(3, "x=1", &["10.0.0.1"], "2021-01-01"), run(2, "", &["10.0.0.1"], "2022-01-01"), run(1, "", &["10.0.0.1", "10.0.0.2"], "2023-01-01")];
         let a = Check::Certificates.answers(&runs);

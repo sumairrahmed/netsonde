@@ -1,7 +1,7 @@
 //! Reports to hand to someone else: what is in each, and how it is written as a file.
 //! Names, versions and script output come from devices, so every file type treats them as plain text.
 use crate::{Cell, Log, Network, local, what};
-use netsonde_core::{Change, Host, Port};
+use netsonde_core::{Change, Host, Port, PortId};
 use std::{collections::{BTreeMap, HashSet}, fmt::Write as _, net::IpAddr};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -37,8 +37,8 @@ impl Format {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Value {
     Text(String),
-    Port(u16),
-    Ports(Vec<u16>),
+    Port(PortId),
+    Ports(Vec<PortId>),
     Number(usize),
     /// Not known, and how to say so.
     Missing(&'static str),
@@ -51,7 +51,7 @@ impl Value {
             Value::Text(t) => t.clone(),
             Value::Port(p) => p.to_string(),
             Value::Ports(p) if p.is_empty() => "None found".into(),
-            Value::Ports(p) => p.iter().map(u16::to_string).collect::<Vec<_>>().join(", "),
+            Value::Ports(p) => p.iter().map(PortId::to_string).collect::<Vec<_>>().join(", "),
             Value::Number(n) => n.to_string(),
             Value::Missing(m) => m.to_string(),
         }
@@ -105,7 +105,11 @@ const SCANNER: &str = "The PC that scanned";
 pub fn full_date(ts: i64) -> String { local(ts).map(|t| format!("{} at {}", t.format("%-d %B %Y"), crate::clock(&t))).unwrap_or("an unknown time".into()) }
 
 /// How someone could sign in through this port, if it is one for that.
+/// A number, or text for a port that is not over TCP.
+fn port_json(p: &PortId) -> String { if p.udp { json(&p.to_string()) } else { p.to_string() } }
+
 fn access(p: &Port) -> Option<&'static str> {
+    if p.is_udp() { return None }
     match (p.service.as_str(), p.number) {
         ("ssh", _) => Some("SSH"),
         ("telnet", _) => Some("Telnet"),
@@ -198,27 +202,27 @@ impl Source<'_> {
     fn device_table(&self, most: usize) -> Table {
         let rows = self.rows().take(most).map(|r| {
             let h = &r.host;
-            let ports = if self.net.ports_checked == 0 || h.quiet { Value::Missing("Not checked") } else { Value::Ports(h.open_ports().map(|p| p.number).collect()) };
+            let ports = if self.net.ports_checked == 0 || h.quiet { Value::Missing("Not checked") } else { Value::Ports(h.open_ports().map(Port::id).collect()) };
             vec![Value::some(Some(&name(h)), ""), Value::Text(h.addr.to_string()), Value::some(h.hostname.as_deref(), ""), Value::some(h.mac.as_deref(), ""), maker(h), Value::some(h.model.as_deref(), ""), Value::Text(h.kind.label().into()), Value::some(h.os.as_deref(), "Not identified"), ports, note(h)]
         }).collect();
         Table { title: "Devices", heads: vec!["Device", "Address", "Hostname", "Hardware address", "Maker", "Model", "Type", "System", "Open ports", "Note"], rows, main: [0, 1, 8] }
     }
 
     fn port_table(&self, most: usize) -> Table {
-        let rows = self.ports().take(most).map(|(r, p)| vec![Value::some(Some(&name(&r.host)), ""), Value::Text(r.host.addr.to_string()), Value::Port(p.number), Value::some(Some(&p.protocol), ""), Value::some(Some(&p.service), ""), Value::some(Some(&p.product), ""), Value::some(Some(&p.version), "")]).collect();
+        let rows = self.ports().take(most).map(|(r, p)| vec![Value::some(Some(&name(&r.host)), ""), Value::Text(r.host.addr.to_string()), Value::Port(PortId::tcp(p.number)), Value::some(Some(&p.protocol), ""), Value::some(Some(&p.service), ""), Value::some(Some(&p.product), ""), Value::some(Some(&p.version), "")]).collect();
         Table { title: "Open ports", heads: vec!["Device", "Address", "Port", "Protocol", "Service", "Product", "Version"], rows, main: [0, 1, 2] }
     }
 
     fn access_table(&self, most: usize) -> Table {
         let rows = self.ports().filter_map(|(r, p)| Some((r, p, access(p)?))).take(most)
-            .map(|(r, p, how)| vec![Value::some(Some(&name(&r.host)), ""), Value::Text(r.host.addr.to_string()), Value::Text(how.into()), Value::Port(p.number), Value::some(Some(&p.product), ""), Value::some(Some(&p.version), "")]).collect();
+            .map(|(r, p, how)| vec![Value::some(Some(&name(&r.host)), ""), Value::Text(r.host.addr.to_string()), Value::Text(how.into()), Value::Port(p.id()), Value::some(Some(&p.product), ""), Value::some(Some(&p.version), "")]).collect();
         Table { title: "Remote access", heads: vec!["Device", "Address", "Access", "Port", "Product", "Version"], rows, main: [0, 1, 2] }
     }
 
     /// Each open port once, with the devices that have it: the most common first.
     fn service_table(&self) -> Table {
-        let mut by: BTreeMap<u16, (&str, usize)> = BTreeMap::new();
-        for (_, p) in self.ports() { let e = by.entry(p.number).or_insert((&p.service, 0)); e.1 += 1; if e.0.is_empty() { e.0 = &p.service } }
+        let mut by: BTreeMap<PortId, (&str, usize)> = BTreeMap::new();
+        for (_, p) in self.ports() { let e = by.entry(p.id()).or_insert((&p.service, 0)); e.1 += 1; if e.0.is_empty() { e.0 = &p.service } }
         let mut list: Vec<_> = by.into_iter().collect();
         list.sort_by_key(|(p, (_, n))| (usize::MAX - n, *p));
         Table { title: "Open ports", heads: vec!["Port", "Service", "Devices"], rows: list.into_iter().map(|(p, (s, n))| vec![Value::Port(p), Value::some(Some(s), ""), Value::Number(n)]).collect(), main: [0, 1, 2] }
@@ -229,7 +233,7 @@ impl Source<'_> {
         let rows = self.rows().flat_map(|r| {
             let h = &r.host;
             let device = vec![Value::some(Some(&name(h)), ""), Value::Text(h.addr.to_string()), Value::some(h.hostname.as_deref(), ""), Value::some(h.mac.as_deref(), ""), maker(h), Value::some(h.model.as_deref(), ""), Value::Text(h.kind.label().into()), Value::some(h.os.as_deref(), "Not identified")];
-            let mut lines: Vec<Vec<Value>> = h.open_ports().map(|p| { let mut l = device.clone(); l.extend([Value::Port(p.number), Value::some(Some(&p.service), ""), Value::some(Some(&p.product), ""), Value::some(Some(&p.version), "")]); l }).collect();
+            let mut lines: Vec<Vec<Value>> = h.open_ports().map(|p| { let mut l = device.clone(); l.extend([Value::Port(p.id()), Value::some(Some(&p.service), ""), Value::some(Some(&p.product), ""), Value::some(Some(&p.version), "")]); l }).collect();
             if lines.is_empty() { let mut l = device; l.extend([Value::Missing(if self.net.ports_checked == 0 || h.quiet { "Not checked" } else { "None found" }), Value::Missing(""), Value::Missing(""), Value::Missing("")]); lines.push(l) }
             for l in &mut lines { l.push(note(h)) }
             lines
@@ -318,7 +322,7 @@ impl Doc {
         let mut o = String::from("\u{feff}");
         for t in self.tables.iter().take(1) {
             o.push_str(&t.heads.join(",")); o.push_str("\r\n");
-            for r in &t.rows { o.push_str(&r.iter().map(|v| csv(&if let Value::Ports(p) = v && !p.is_empty() { p.iter().map(u16::to_string).collect::<Vec<_>>().join(" ") } else { v.text() })).collect::<Vec<_>>().join(",")); o.push_str("\r\n") }
+            for r in &t.rows { o.push_str(&r.iter().map(|v| csv(&if let Value::Ports(p) = v && !p.is_empty() { p.iter().map(PortId::to_string).collect::<Vec<_>>().join(" ") } else { v.text() })).collect::<Vec<_>>().join(",")); o.push_str("\r\n") }
         }
         o
     }
@@ -344,8 +348,8 @@ impl Doc {
             let _ = write!(o, ",\n  {}: [", key(t.title));
             for (i, r) in t.rows.iter().enumerate() {
                 let cells: Vec<String> = t.heads.iter().zip(r).map(|(h, v)| format!("{}: {}", key(h), match v {
-                    Value::Text(t) => json(t), Value::Port(p) => p.to_string(), Value::Number(n) => n.to_string(), Value::Missing(_) => "null".into(),
-                    Value::Ports(p) => format!("[{}]", p.iter().map(u16::to_string).collect::<Vec<_>>().join(", ")),
+                    Value::Text(t) => json(t), Value::Port(p) => port_json(p), Value::Number(n) => n.to_string(), Value::Missing(_) => "null".into(),
+                    Value::Ports(p) => format!("[{}]", p.iter().map(port_json).collect::<Vec<_>>().join(", ")),
                 })).collect();
                 let _ = write!(o, "{}\n    {{ {} }}", if i > 0 { "," } else { "" }, cells.join(", "));
             }

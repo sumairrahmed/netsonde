@@ -1,4 +1,4 @@
-use crate::{Coverage, Host, Port, Scan, Target, left_out};
+use crate::{Coverage, Host, Port, PortId, Scan, Target, left_out};
 use std::{collections::{HashMap, HashSet}, net::IpAddr};
 
 /// A device counts as gone once this many scans in a row did not find it. Phones that are saving power
@@ -20,7 +20,7 @@ impl Default for Rules { fn default() -> Self { USUAL.clone() } }
 pub const COMPARED: usize = 23;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Change { NewDevice, Opened(u16), Closed(u16),
+pub enum Change { NewDevice, Opened(PortId), Closed(PortId),
     /// Missing for as many scans in a row as the rules say.
     Gone,
 }
@@ -152,25 +152,27 @@ impl<'a> Timeline<'a> {
 fn ports(h: &Host, now: &Scan, past: &[(&Scan, &Host)], ignored: &Coverage, d: &mut DeviceChange) {
     // The ports of a quiet device were not checked, so nothing can be said about them.
     if h.quiet { return }
-    let looked = |n: u16| past.iter().find(|(s, o)| !o.quiet && s.coverage.contains(n));
-    let open = |h: &Host, n: u16| h.open_ports().any(|p| p.number == n);
+    let looked = |n: PortId| past.iter().find(|(s, o)| !o.quiet && s.looked_at(n));
+    let open = |h: &Host, n: PortId| h.open_ports().any(|p| p.id() == n);
+    // Silence over UDP can mean anything, so a port there only counts as closed if the device says so.
+    let shut = |n: PortId| !open(h, n) && (!n.udp || h.ports.iter().any(|p| p.id() == n && p.state == "closed"));
     let mut since = None;
     for p in h.open_ports().filter(|p| !ignored.contains(p.number)) {
-        if let Some((s, o)) = looked(p.number) && !open(o, p.number) {
-            d.changes.push(Change::Opened(p.number));
+        if let Some((s, o)) = looked(p.id()) && !open(o, p.id()) {
+            d.changes.push(Change::Opened(p.id()));
             since = since.max(Some(s.started));
         }
     }
     for (s, o) in past.iter().filter(|(_, o)| !o.quiet) {
-        for p in o.open_ports().filter(|p| !ignored.contains(p.number) && now.coverage.contains(p.number) && !open(h, p.number)) {
+        for p in o.open_ports().filter(|p| !ignored.contains(p.number) && now.looked_at(p.id()) && shut(p.id())) {
             // Only where this was the latest look at the port; otherwise it closed, and was reported, earlier.
-            if looked(p.number).is_some_and(|(l, _)| std::ptr::eq(*l, *s)) {
-                d.changes.push(Change::Closed(p.number));
+            if looked(p.id()).is_some_and(|(l, _)| std::ptr::eq(*l, *s)) {
+                d.changes.push(Change::Closed(p.id()));
                 d.closed.push(p.clone());
                 since = since.max(Some(s.started));
             }
         }
     }
-    d.changes.sort_by_key(|c| match c { Change::NewDevice | Change::Gone => 0, Change::Opened(p) | Change::Closed(p) => *p });
+    d.changes.sort_by_key(|c| match c { Change::NewDevice | Change::Gone => PortId::tcp(0), Change::Opened(p) | Change::Closed(p) => *p });
     if since.is_some() { d.since = since }
 }

@@ -34,6 +34,8 @@ impl Fits {
 
     /// Whether an open port is one the script looks at.
     pub fn takes(&self, p: &Port) -> bool {
+        // Scripts run over TCP here.
+        if p.is_udp() { return false }
         match self { Fits::Ports { numbers, services } => numbers.contains(&p.number) || services.contains(&p.service), Fits::AnyPort | Fits::Device => true, Fits::Network | Fits::Udp => false }
     }
     /// Known only by the service found there, so nmap has to identify it again.

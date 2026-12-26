@@ -198,7 +198,7 @@ fn dns_name(addr: Ipv4Addr) -> Option<Clue> {
 }
 
 /// Ports where a web page without encryption is to be expected.
-pub fn web(p: &netsonde_core::Port) -> bool { matches!(p.number, 80 | 81 | 5000 | 8000 | 8008 | 8080 | 8081 | 8888) || p.service == "http" }
+pub fn web(p: &netsonde_core::Port) -> bool { !p.is_udp() && (matches!(p.number, 80 | 81 | 5000 | 8000 | 8008 | 8080 | 8081 | 8888) || p.service == "http") }
 
 pub fn v4(a: IpAddr) -> Option<Ipv4Addr> { match a { IpAddr::V4(a) => Some(a), _ => None } }
 

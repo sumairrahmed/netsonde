@@ -89,7 +89,53 @@ Finding out what runs behind a port still takes Nmap up to 20 seconds or more, b
 
 Devices appear in the list and on the map as they are found, then their open ports, and at the end what runs behind them. "Checking" means that the ports of a device are still being tried. Nothing is called new, closed or gone before the end, because what is missing may only not have been found yet. If the network was scanned before, **Show last results** goes back to those while the scan goes on. Reports, scripts and Changes always use the last scan that is complete.
 
-You can open another network meanwhile. The bar at the bottom says which one is being scanned and leads back to it. Results are saved with the network they belong to. One scan runs at a time, and closing the window stops it. If a scan is cancelled, nothing of it is kept.
+You can open another network meanwhile, and scan it too. Up to three networks are scanned side by side. More scans, and a second one of the same network, wait and start by themselves. **Scans** lists what runs and waits. Results are saved with the network they belong to.
+
+**Stop** ends a scan and keeps what it had found by then. Such a scan is listed as "Stopped". It is not compared with others, because half a scan would make devices look gone.
+
+If you close Netsonde during a scan, it asks whether to go on, to close when the scan is finished, or to stop it.
+
+## Scans from Nmap and Zenmap
+
+**Scans, Import** adds scans that were saved as XML, one file or many at once. If Zenmap keeps a history on this PC, it can be taken over as a whole. The files stay as they are.
+
+- Imported scans are sorted by the time they were made, so an old one never counts as the latest. They are compared like your own, and changes between them show up as changes to review.
+- Addresses do not tell where a scan was made. If they fit the network on show, Netsonde asks whether it was that one. Otherwise the scans get an entry of their own.
+- What was scanned is taken from the command in the file, or from the devices if it holds names.
+- Scans that were stopped, and those without any address, are left out. The same scan is never added twice.
+- If you chose in Settings to keep only some scans, that counts for imported ones too: old ones are deleted after the next scan of that network.
+
+## UDP
+
+Under **New scan**, **UDP services too** asks 36 ports over UDP, among them DNS, DHCP, TFTP, NTP, NetBIOS, SNMP, VPN, SIP and mDNS. It needs Npcap, and Windows asks for administrator rights.
+
+UDP is slow and less certain than TCP: a device that has nothing to say does not answer at all. Netsonde lists a UDP port only if it answered. If it falls silent later, that is not reported as closed, only if the device says so. UDP ports are written with their protocol, such as 161/udp, and `port:161/udp` finds them. Scripts and ready checks use TCP only.
+
+## Planned scans
+
+Under **New scan**, **When** makes a scan start by itself: every hour, every 6 hours, every day, on workdays or once a week. **Plan this scan** adds it to the list under **Scans**, where you can pause or delete it and see how it went last time.
+
+- Windows starts it through its Task Scheduler. Netsonde does not have to be open, and nothing of it runs in between. The PC has to be on, and you have to be signed in.
+- If the PC was off or asleep at that time, Windows starts the scan as soon as it can.
+- You get a notification if a device or port is new or gone, or if the scan failed. A click on it opens that network. If nothing changed, you hear nothing.
+- If the PC is on another network at that time, nothing is scanned.
+- Scans that need administrator rights cannot be planned, because Windows would ask for permission each time.
+- Uninstalling Netsonde deletes the plans of the person who uninstalls it. A portable copy can plan scans too, which leaves a task and a few settings in Windows; delete the plans before you remove the copy.
+
+## Cabling
+
+A scan sees every device one step from the router and cannot tell how it is plugged in. Managed switches can. On the map, **Cables** asks them over SNMP and then shows a branch for each switch, with its devices in the order of the ports.
+
+1. Turn on SNMP version 2c on the switch, with a password (community) that may only read. This PC has to be allowed to ask.
+2. Scan the network, so that the devices and their hardware addresses are known.
+3. Open **Map, Cables**, type the addresses of the switches and the password, and press **Read**.
+
+- "Port 5, with 3 more" means that several devices are behind that port: something is in between that was not asked, such as an access point or a small switch.
+- "On no switch" are devices that no switch knew at that moment. Switches forget a device after some minutes of silence, so read them soon after a scan.
+- Devices on other networks have no known hardware address and cannot be placed.
+- What was read is kept until you read again, and the map says from when it is.
+- Netsonde only reads and never changes a switch. It does not guess passwords. The password is encrypted on this PC for your Windows account, but SNMP version 2c sends it over the network in plain text. Version 3 is not supported yet.
+- Some switches, among them older ones from Cisco, keep a separate list for each virtual network behind passwords of the form `password@10`. Those show only the first network.
 
 ## What a device is
 

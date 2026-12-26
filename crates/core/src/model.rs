@@ -40,6 +40,20 @@ impl Kind {
     }
 }
 
+/// A port with its protocol: 53 over TCP and 53 over UDP are two different things.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PortId { pub number: u16, pub udp: bool }
+impl PortId {
+    pub const fn tcp(number: u16) -> Self { Self { number, udp: false } }
+    pub const fn udp(number: u16) -> Self { Self { number, udp: true } }
+}
+/// "80", or "161/udp".
+impl std::fmt::Display for PortId { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "{}{}", self.number, if self.udp { "/udp" } else { "" }) } }
+impl std::str::FromStr for PortId {
+    type Err = std::num::ParseIntError;
+    fn from_str(t: &str) -> Result<Self, Self::Err> { match t.strip_suffix("/udp") { Some(n) => n.parse().map(Self::udp), None => t.strip_suffix("/tcp").unwrap_or(t).parse().map(Self::tcp) } }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Port {
     pub number: u16,
@@ -56,6 +70,8 @@ pub struct Port {
 
 impl Port {
     pub fn is_open(&self) -> bool { self.state == "open" }
+    pub fn is_udp(&self) -> bool { self.protocol == "udp" }
+    pub fn id(&self) -> PortId { PortId { number: self.number, udp: self.is_udp() } }
     /// Product and version, or a plain statement that nmap did not identify them.
     pub fn detail(&self) -> String {
         match (self.product.is_empty(), self.version.is_empty()) {
@@ -124,7 +140,9 @@ impl Host {
         }
     }
     fn type_word(&self) -> String { match self.kind { Kind::Tv => "TV".into(), Kind::Phone => "phone".into(), k => k.label().to_lowercase() } }
+    /// Over TCP and UDP.
     pub fn open_ports(&self) -> impl Iterator<Item = &Port> { self.ports.iter().filter(|p| p.is_open()) }
+    pub fn open_tcp(&self) -> impl Iterator<Item = &Port> { self.open_ports().filter(|p| !p.is_udp()) }
 
     /// `port:445` matches an open port exactly; anything else is a substring of the name, address or system.
     /// Several words must all match.
@@ -132,7 +150,7 @@ impl Host {
         query.split_whitespace().all(|word| {
             let word = word.to_lowercase();
             if let Some(port) = word.strip_prefix("port:") {
-                return port.is_empty() || port.parse().is_ok_and(|n: u16| self.open_ports().any(|p| p.number == n));
+                return port.is_empty() || port.parse().is_ok_and(|n: u16| self.open_ports().any(|p| p.number == n)) || port.contains('/') && port.parse().is_ok_and(|n: PortId| self.open_ports().any(|p| p.id() == n));
             }
             self.display_name().to_lowercase().contains(&word)
                 || self.addr.to_string().contains(&word)
@@ -169,6 +187,11 @@ impl Coverage {
     pub fn contains(&self, port: u16) -> bool { self.0.iter().any(|&(a, b)| (a..=b).contains(&port)) }
 }
 
+impl Scan {
+    /// Whether it looked at this port.
+    pub fn looked_at(&self, p: PortId) -> bool { if p.udp { self.udp.contains(p.number) } else { self.coverage.contains(p.number) } }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scan {
     /// Unix seconds.
@@ -177,6 +200,8 @@ pub struct Scan {
     pub args: String,
     pub nmap_version: String,
     pub coverage: Coverage,
+    /// The same for UDP.
+    pub udp: Coverage,
     pub hosts: Vec<Host>,
     /// False when the scan was cancelled or its file was cut short.
     pub complete: bool,
