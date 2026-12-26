@@ -46,12 +46,12 @@ def save(html, w, h, to):
 
 if __name__ == "__main__":
     images = ROOT / "docs/images"
-    save(picture(2400, 900, 72, 60, [(16, 4), (1, 11), (15, 14), (8, 14)],
+    save(picture(2400, 900, 44, 60, [(16, 4), (1, 11), (15, 14), (8, 14)],
         logo(112, 112, 100) + words(108, 392, 108, ["Know what’s new", "on your network"])
         + words(112, 619, 40, ["Netsonde runs Nmap, remembers every scan,", "and shows you what is different."], SOFT, 400, 1.42)
-        + app(1090, 96, .67, 40)), 2400, 900, images / "banner.png")
+        + app(1090, 96, .67, 26)), 2400, 900, images / "banner.png")
     # Sites cut this one to their own shape and fill what is see-through, so its corners stay square.
     save(picture(1280, 640, 0, 40, [(13, 3), (1, 15), (12, 15)],
         logo(64, 64, 62) + words(61, 252, 76, ["Know what’s", "new on your", "network"])
         + words(64, 492, 28, ["Netsonde runs Nmap and shows", "what changed since the last scan"], SOFT, 400, 1.42)
-        + app(590, 72, .44, 26)), 1280, 640, images / "social-preview.png")
+        + app(590, 72, .44, 17)), 1280, 640, images / "social-preview.png")
