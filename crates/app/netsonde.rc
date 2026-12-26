@@ -1,4 +1,6 @@
 1 ICON "assets/brand/netsonde.ico"
+2 ICON "assets/brand/tray-white.ico"
+3 ICON "assets/brand/tray-black.ico"
 
 1 VERSIONINFO
 FILEVERSION VERSION_NUMBERS

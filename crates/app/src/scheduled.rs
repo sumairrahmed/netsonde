@@ -1,10 +1,10 @@
 //! A scan that Windows' Task Scheduler starts, without a window. It ends as soon as the results are kept, and tells the
 //! person only if something changed or went wrong.
 use crate::networks::{away, recognise};
-use netsonde_core::{COMPARED, Expected, Plan, Schedule};
+use netsonde_core::{COMPARED, Expected, Plan, Schedule, Target};
 use netsonde_engine::{Event, find_nmap, load_vendors, local_networks, start};
 use netsonde_model::{Network, Settings, now, plans::outcome};
-use netsonde_setup::{ICON, notify};
+use crate::tray::tell;
 use netsonde_store::Store;
 use std::{path::Path, time::Duration};
 
@@ -22,11 +22,8 @@ pub fn run(uid: &str, file: &Path) {
         Err(e) => (format!("Failed: {e}"), Some((format!("The planned scan of {name} failed"), e))),
     };
     let _ = store.schedule_ran(uid, began, &line);
-    let Some((title, body)) = news else { return };
-    let Ok(program) = std::env::current_exe() else { return };
-    let icon = file.with_file_name(ICON);
-    if !icon.exists() { let _ = std::fs::write(&icon, include_bytes!("../assets/brand/icon-128.png")); }
-    if notify::show(&program, &icon, &title, &body, uid).is_ok() { std::thread::sleep(Duration::from_secs(2)) }
+    let Some((title, body)) = news.filter(|_| Settings::read(&store.settings().unwrap_or_default()).tell_plans) else { return };
+    if tell(file, &title, &body, uid) { std::thread::sleep(Duration::from_secs(2)) }
 }
 
 /// What the network is called, as in the window.
@@ -53,6 +50,11 @@ fn scan(store: &Store, s: &Schedule) -> Result<Option<(String, Option<String>)>,
     // What was found while the PC changed networks belongs to neither.
     if !here() { return Ok(None) }
     store.save(&plan, &f.scan, &s.name, &f.xml, &f.neighbors).map_err(|e| e.to_string())?;
-    let scans: Vec<_> = store.recent(&s.target, None, COMPARED as u32 + 1).map_err(|e| e.to_string())?.into_iter().map(|r| r.scan).collect();
-    Ok(Some(outcome(&Network::from_scans(&scans, &Expected::default(), &settings.rules()))))
+    news(store, &s.target, &settings).map(Some)
+}
+
+/// What the latest scan of a network found out, in a line, and more about it if something changed.
+pub fn news(store: &Store, target: &Target, settings: &Settings) -> Result<(String, Option<String>), String> {
+    let scans: Vec<_> = store.recent(target, None, COMPARED as u32 + 1).map_err(|e| e.to_string())?.into_iter().map(|r| r.scan).collect();
+    Ok(outcome(&Network::from_scans(&scans, &Expected::default(), &settings.rules())))
 }

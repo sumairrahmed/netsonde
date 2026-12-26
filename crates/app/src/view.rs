@@ -67,6 +67,7 @@ pub struct Netsonde {
     /// What the scan button does.
     pub profile: ScanType,
     pub jobs: Jobs,
+    pub life: crate::tray::Life,
     pub import: Option<Import>,
     pub cables: Cables,
     /// Where the data is kept, if not in the usual place.
@@ -141,7 +142,7 @@ impl Netsonde {
             store, sample: sample.is_some(), net: Network::empty(), scan_id: None, showing: None, scans: Scans::default(), changes: Changes::default(), reports, scripts: Scripts::new(window, cx), left: 0, notice: None, last_type: Profile::Services.into(), view,
             last_device_view: if view == View::Services { view } else { View::List },
             query, search: String::new(), group: None, changed_only: false, shown: vec![], selected: None, port: None, picked: HashSet::new(),
-            profile, jobs: Jobs::default(), import: None, cables: Cables::new(window, cx), data, stopped: false, updates: Default::default(), live: false, lines: vec![], output_open: false, map: Map::default(), only: None,
+            profile, jobs: Jobs::default(), life: Default::default(), import: None, cables: Cables::new(window, cx), data, stopped: false, updates: Default::default(), live: false, lines: vec![], output_open: false, map: Map::default(), only: None,
             list_scroll: UniformListScrollHandle::new(), line_scroll: UniformListScrollHandle::new(), _search,
         };
         match sample {

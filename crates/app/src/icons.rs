@@ -7,7 +7,7 @@ use std::borrow::Cow;
 macro_rules! icons { ($($name:literal)*) => {
     const ICONS: &[(&str, &[u8])] = &[$((concat!("netsonde/", $name, ".svg"), include_bytes!(concat!("../assets/icons/", $name, ".svg")))),*];
 }}
-icons!("monitor" "history" "map" "radar" "terminal" "file-text" "settings" "folder" "chevron-down" "chevron-left" "chevron-right" "search" "x" "download" "list" "grid-3x3"
+icons!("bell" "monitor" "history" "map" "radar" "terminal" "file-text" "settings" "folder" "chevron-down" "chevron-left" "chevron-right" "search" "x" "download" "list" "grid-3x3"
     "triangle-alert" "check" "scan-search" "route" "pencil" "router" "network" "wifi" "server" "database" "printer" "laptop"
     "circle-question-mark" "ethernet-port" "zoom-in" "zoom-out" "maximize" "minus" "square" "restore" "copy" "trash" "plus" "shield" "bookmark" "file-badge" "lock-keyhole" "folder-lock" "bug" "smartphone" "undo-2" "tablet" "tv" "speaker" "cctv" "hard-drive" "gamepad-2" "lightbulb" "screen-share" "globe" "key-round");
 

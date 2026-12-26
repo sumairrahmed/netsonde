@@ -54,11 +54,20 @@ pub struct Settings {
     pub clock24: bool,
     /// Whether Netsonde asks GitHub for a newer version of itself.
     pub updates: bool,
+    /// Whether Netsonde stays beside the clock when its window is closed.
+    pub stay: bool,
+    /// Whether the icon there has one colour, like those of Windows.
+    pub plain_icon: bool,
+    /// What Netsonde tells with notifications of Windows: that it stays, how scans ended, what planned scans found, and new versions.
+    pub tell_stays: bool,
+    pub tell_scans: bool,
+    pub tell_plans: bool,
+    pub tell_updates: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { nmap: None, kind: Profile::Services.label().into(), speed: Speed::Fast, out: None, ask: true, fast: true, gone: GONE_AFTER, ports: String::new(), returning: true, keep: Keep::All, folder: None, sheet: Report::Devices.usual(), macs: true, notes: false, size: 100, clock24: true, updates: true }
+        Self { nmap: None, kind: Profile::Services.label().into(), speed: Speed::Fast, out: None, ask: true, fast: true, gone: GONE_AFTER, ports: String::new(), returning: true, keep: Keep::All, folder: None, sheet: Report::Devices.usual(), macs: true, notes: false, size: 100, clock24: true, updates: true, stay: true, plain_icon: false, tell_stays: true, tell_scans: true, tell_plans: true, tell_updates: true }
     }
 }
 
@@ -70,10 +79,11 @@ impl Settings {
     pub const SPEEDS: [(Speed, &str); 3] = [(Speed::Gentle, "Gentle"), (Speed::Normal, "Normal"), (Speed::Fast, "Fast")];
 
     /// Every setting with its name in the file. An empty value means nothing was chosen.
-    fn lines(&self) -> [(&'static str, String); 17] {
+    fn lines(&self) -> [(&'static str, String); 23] {
         let path = |p: &Option<PathBuf>| p.as_ref().and_then(|p| p.to_str()).unwrap_or_default().to_string();
         [("nmap", path(&self.nmap)), ("kind", self.kind.clone()), ("speed", speed(self.speed).to_lowercase()), ("leave_out", self.out.as_ref().map(|t| t.to_string()).unwrap_or_default()), ("ask_devices", yes(self.ask)), ("find_ports", yes(self.fast)), ("gone_after", self.gone.to_string()),
-            ("ignore_ports", self.ports.clone()), ("returning", yes(self.returning)), ("keep", self.keep.encode()), ("report_folder", path(&self.folder)), ("sheet", self.sheet.ending().into()), ("hardware_addresses", yes(self.macs)), ("device_notes", yes(self.notes)), ("size", self.size.to_string()), ("clock24", yes(self.clock24)), ("look_for_updates", yes(self.updates))]
+            ("ignore_ports", self.ports.clone()), ("returning", yes(self.returning)), ("keep", self.keep.encode()), ("report_folder", path(&self.folder)), ("sheet", self.sheet.ending().into()), ("hardware_addresses", yes(self.macs)), ("device_notes", yes(self.notes)), ("size", self.size.to_string()), ("clock24", yes(self.clock24)), ("look_for_updates", yes(self.updates)),
+            ("stay_in_tray", yes(self.stay)), ("plain_tray_icon", yes(self.plain_icon)), ("tell_stays", yes(self.tell_stays)), ("tell_scans", yes(self.tell_scans)), ("tell_plans", yes(self.tell_plans)), ("tell_updates", yes(self.tell_updates))]
     }
 
     /// What has to be written to go from `old` to this: `None` for a setting that is as it was at first.
@@ -94,6 +104,7 @@ impl Settings {
             gone: get("gone_after").and_then(|v| v.parse().ok()).filter(|n| Self::GONE.contains(n)).unwrap_or(usual.gone),
             ports: get("ignore_ports").and_then(|v| Self::read_ports(v).ok()).unwrap_or_default(),
             returning: flag("returning", usual.returning), macs: flag("hardware_addresses", usual.macs), notes: flag("device_notes", usual.notes), clock24: flag("clock24", usual.clock24), updates: flag("look_for_updates", usual.updates),
+            stay: flag("stay_in_tray", usual.stay), plain_icon: flag("plain_tray_icon", usual.plain_icon), tell_stays: flag("tell_stays", usual.tell_stays), tell_scans: flag("tell_scans", usual.tell_scans), tell_plans: flag("tell_plans", usual.tell_plans), tell_updates: flag("tell_updates", usual.tell_updates),
             keep: get("keep").and_then(|v| Keep::CHOICES.into_iter().find(|k| k.encode() == v)).unwrap_or(usual.keep),
             sheet: get("sheet").and_then(|v| Format::ALL.into_iter().find(|f| f.ending() == v)).unwrap_or(usual.sheet),
             size: get("size").and_then(|v| v.parse().ok()).filter(|n| Self::SIZES.contains(n)).unwrap_or(usual.size),
@@ -130,12 +141,12 @@ mod tests {
 
     #[test] fn settings_survive_being_kept() {
         let usual = Settings::default();
-        let s = Settings { nmap: Some("D:/Tools/nmap.exe".into()), kind: "Weekly".into(), speed: Speed::Gentle, ask: false, fast: false, out: Target::parse("10.0.0.5-9 10.1.0.0/24").ok(), gone: 5, ports: "80,49152-65535".into(), returning: false, keep: Keep::Latest(50), folder: Some("D:/Reports".into()), sheet: Format::Json, macs: false, notes: true, size: 125, clock24: false, updates: false };
+        let s = Settings { nmap: Some("D:/Tools/nmap.exe".into()), kind: "Weekly".into(), speed: Speed::Gentle, ask: false, fast: false, out: Target::parse("10.0.0.5-9 10.1.0.0/24").ok(), gone: 5, ports: "80,49152-65535".into(), returning: false, keep: Keep::Latest(50), folder: Some("D:/Reports".into()), sheet: Format::Json, macs: false, notes: true, size: 125, clock24: false, updates: false, stay: false, plain_icon: true, tell_stays: false, tell_scans: false, tell_plans: false, tell_updates: false };
         let kept: HashMap<String, String> = s.changes(&usual).into_iter().map(|(n, v)| (n.to_string(), v.unwrap())).collect();
-        assert_eq!((kept.len(), Settings::read(&kept)), (17, s.clone()));
+        assert_eq!((kept.len(), Settings::read(&kept)), (23, s.clone()));
         assert!(usual.changes(&s).iter().all(|c| c.1.is_none()), "back to the usual leaves nothing behind");
         assert!(s.changes(&s).is_empty());
-        let odd = ["speed", "leave_out", "ask_devices", "find_ports", "gone_after", "ignore_ports", "returning", "keep", "sheet", "hardware_addresses", "device_notes", "size", "clock24", "look_for_updates"].map(|n| (n.to_string(), "?!".to_string())).into();
+        let odd = ["speed", "leave_out", "ask_devices", "find_ports", "gone_after", "ignore_ports", "returning", "keep", "sheet", "hardware_addresses", "device_notes", "size", "clock24", "look_for_updates", "stay_in_tray", "plain_tray_icon", "tell_scans"].map(|n| (n.to_string(), "?!".to_string())).into();
         assert_eq!(Settings::read(&odd), usual);
     }
 

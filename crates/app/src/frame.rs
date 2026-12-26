@@ -12,10 +12,15 @@ pub fn hide_border(window: &Window) {
     unsafe extern "system" { fn DwmSetWindowAttribute(hwnd: isize, attribute: u32, value: *const u32, size: u32) -> i32; }
     const BORDER_COLOR: u32 = 34;
     const NONE: u32 = 0xFFFF_FFFE;
-    if let Ok(handle) = HasWindowHandle::window_handle(window) && let RawWindowHandle::Win32(h) = handle.as_raw() {
+    if let Some(h) = handle(window) {
         // SAFETY: the handle belongs to this live window, and the value is a u32 of the size given.
-        unsafe { DwmSetWindowAttribute(h.hwnd.get(), BORDER_COLOR, &NONE, 4) };
+        unsafe { DwmSetWindowAttribute(h, BORDER_COLOR, &NONE, 4) };
     }
+}
+
+/// The number Windows knows this window by.
+pub fn handle(window: &Window) -> Option<isize> {
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() { RawWindowHandle::Win32(h) => Some(h.hwnd.get()), _ => None }
 }
 
 /// Minimize, maximize and close. Each hit area fills the header's height, and close reaches the window's edge,

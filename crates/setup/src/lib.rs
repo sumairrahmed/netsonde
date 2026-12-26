@@ -5,6 +5,7 @@ pub mod notify;
 pub mod secret;
 mod system;
 pub mod tasks;
+pub mod tray;
 pub mod update;
 
 pub use system::running;
@@ -37,7 +38,7 @@ impl Fail {
 impl fmt::Display for Fail {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str(match self {
-            Fail::Open => "Netsonde is open. Close it, then try again",
+            Fail::Open => "Netsonde is open, perhaps only as an icon beside the clock. Right-click that and quit it, then try again",
             Fail::NoRights => "This needs administrator rights",
             Fail::Refused => "Administrator rights were not given, so nothing was changed",
             Fail::Portable => "There is a portable Netsonde in this folder. Choose another one",

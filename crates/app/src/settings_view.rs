@@ -18,10 +18,10 @@ const SMALLEST: (f32, f32) = (1080., 640.);
 const LICENCES: &str = include_str!("../assets/licences.txt");
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Topic { Nmap, Scanning, Changes, Networks, Reports, Display, Updates, About }
+enum Topic { Nmap, Scanning, Changes, Networks, Reports, Display, Tray, Updates, About }
 
 impl Topic {
-    const ALL: [Topic; 8] = [Topic::Nmap, Topic::Scanning, Topic::Changes, Topic::Networks, Topic::Reports, Topic::Display, Topic::Updates, Topic::About];
+    const ALL: [Topic; 9] = [Topic::Nmap, Topic::Scanning, Topic::Changes, Topic::Networks, Topic::Reports, Topic::Display, Topic::Tray, Topic::Updates, Topic::About];
     /// Icon, name, and what it is about.
     fn words(self) -> (&'static str, &'static str, &'static str) {
         match self {
@@ -31,6 +31,7 @@ impl Topic {
             Topic::Networks => ("network", "Networks and history", "Names, and how long scans are kept"),
             Topic::Reports => ("file-text", "Reports", "Where they are saved, and what is in them"),
             Topic::Display => ("monitor", "Display", "Text size and clock"),
+            Topic::Tray => ("bell", "Closing and notifications", "The icon beside the clock, and what you hear about"),
             Topic::Updates => ("download", "Updates", "New versions of Netsonde"),
             Topic::About => ("shield", "About and privacy", "Licences and what leaves this PC"),
         }
@@ -143,6 +144,7 @@ impl Netsonde {
         if s.sheet != old.sheet { self.reports.sheet(s.sheet) }
         netsonde_model::use_24_hours(s.clock24);
         let nmap = s.nmap != old.nmap;
+        self.refresh_tray();
         if s.rules() != old.rules() || s.keep != old.keep { self.compare_again(cx) }
         if nmap { self.forget_scripts(); self.ask_nmap(cx); if let Some(n) = self.nmap() { netsonde_engine::load_vendors(&n) } self.compare_again(cx) }
         cx.notify();
@@ -302,6 +304,7 @@ impl Netsonde {
             }
             Topic::Reports => (s.sheet.name().into(), if s.macs { "With hardware addresses" } else { "Without hardware addresses" }.into(), false),
             Topic::Display => (format!("Text at {}%", s.size), if s.clock24 { "24-hour clock" } else { "12-hour clock" }.into(), false),
+            Topic::Tray => (if s.stay { "Stays in the tray" } else { "Quits when closed" }.into(), match [s.tell_stays && s.stay, s.tell_scans, s.tell_plans, s.tell_updates].iter().filter(|t| **t).count() { 0 => "No notifications".into(), n => plural(n, "notification on", "notifications on") }, false),
             Topic::Updates => self.update_state(),
             Topic::About => ("No account".into(), "No reports home".into(), false),
         }
@@ -488,6 +491,16 @@ impl Netsonde {
                 .child(div().child(label("Text size")).child(self.row("size", s.size, Settings::SIZES.map(|n| (n, format!("{n}%"))).into(), cx, |s, v| s.size = v))
                     .child(note(if theme::scale() * 100. < s.size as f32 - 0.5 { "This window is too small for that size. Make it larger, and the text grows" } else { "Buttons and lists grow along" })))
                 .child(self.tick("clock", "24-hour clock", "", s.clock24, cx, |s| s.clock24 = !s.clock24)),
+            Topic::Tray => group()
+                .child(div().child(label("When you close the window")).child(self.row("stay", s.stay, vec![(true, "Stay in the tray".into()), (false, "Quit".into())], cx, |s, v| s.stay = v))
+                    .child(note(if s.stay { "Netsonde and its scans keep running. To quit, right-click the icon beside the clock" } else { "If a scan is running, Netsonde asks first" })))
+                .child(div().child(label("Icon beside the clock")).child(self.row("plain-icon", s.plain_icon, vec![(false, "Colored".into()), (true, "Monotone".into())], cx, |s, v| s.plain_icon = v))
+                    .child(note(if s.plain_icon { "White or black, whichever suits the taskbar" } else { "The logo in its own colors" })))
+                .child(div().flex().flex_col().gap_4().child(label("Notify me").mb_0())
+                    .when(s.stay, |d| d.child(self.tick("tell-stays", "When Netsonde stays in the tray", "Each time you close the window", s.tell_stays, cx, |s| s.tell_stays = !s.tell_stays)))
+                    .child(self.tick("tell-scans", "When a scan ends", "With what changed, or why it failed. Only while Netsonde is not in front", s.tell_scans, cx, |s| s.tell_scans = !s.tell_scans))
+                    .child(self.tick("tell-plans", "When a planned scan finds a change", "Or fails. Also when Netsonde is closed", s.tell_plans, cx, |s| s.tell_plans = !s.tell_plans))
+                    .child(self.tick("tell-updates", "When there is a new version", if s.updates { "Once for each version" } else { "Looking for new versions is turned off under Updates" }, s.tell_updates, cx, |s| s.tell_updates = !s.tell_updates))),
             Topic::About => self.about(cx),
         };
         div().id("settings-details").w(px(400.)).flex_none().h_full().bg(c(PANEL)).p_6().pt_5().overflow_y_scroll().flex().flex_col().gap_4()

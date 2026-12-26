@@ -53,7 +53,7 @@ impl Netsonde {
             let _ = this.update(cx, |this, cx| {
                 let u = &mut this.updates;
                 u.looking = false;
-                match result { Ok(found) => { u.found = found; u.looked = true } Err(e) => if asked { u.error = Some(e) } }
+                match result { Ok(found) => { u.found = found; u.looked = true; if let Some(r) = &this.updates.found { this.tell_update(&r.version, cx) } } Err(e) => if asked { this.updates.error = Some(e) } }
                 cx.notify();
             });
         }).detach();

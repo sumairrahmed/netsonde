@@ -24,6 +24,7 @@ It is written in Rust and draws its own window with [GPUI](https://www.gpui.rs).
 - **Tells you what a device is.** Hostname, vendor, model, type and system, from the hardware address and from what the device says about itself. Guesses are marked as guesses.
 - **Keeps track of changes.** New devices, ports that opened or closed, devices that left. A change stays on the list until you mark it as expected.
 - **Watches by itself.** Plan a scan for every hour, day or week. Windows starts it, also when Netsonde is closed, and you get a notification when something changed.
+- **Stays out of the way.** Close the window, and Netsonde keeps scanning from the tray.
 - **Scans several networks at once.** Up to three side by side, and more wait for their turn.
 - **Shows the real cabling.** Managed switches tell which device is on which port, and the map draws it. Other maps only group devices.
 - **Checks UDP too.** DNS, DHCP, SNMP, VPN and other services that a TCP scan cannot see.

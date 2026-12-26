@@ -18,12 +18,14 @@ mod scripts_view;
 mod settings_view;
 mod setup_view;
 mod theme;
+mod tray;
 mod updates;
 mod view;
 
 use gpui_kit::*;
+use netsonde_setup::tray::Start;
 use netsonde_store::Store;
-use std::path::{Path, PathBuf};
+use std::{hash::{DefaultHasher, Hash, Hasher}, path::{Path, PathBuf}, time::Duration};
 use view::{Netsonde, View};
 
 /// A file of this name beside the program makes it portable: it then keeps everything in a folder next to itself.
@@ -61,13 +63,22 @@ fn take_over(old: &Path, new: PathBuf) -> PathBuf {
     if new.exists() || !old.exists() || (!busy && std::fs::rename(old, &new).is_ok()) { new } else { old.into() }
 }
 
+/// One window is enough, whichever copy is started. Only the sample and a folder for data that was asked for are apart.
+fn goes_by(sample: bool, chosen: Option<&Path>) -> String {
+    if sample { return "sample".into() }
+    let Some(dir) = chosen else { return "main".into() };
+    let mut h = DefaultHasher::new();
+    std::path::absolute(dir).unwrap_or(dir.into()).to_string_lossy().trim_end_matches('\\').to_lowercase().hash(&mut h);
+    format!("data-{:016x}", h.finish())
+}
+
 fn main() {
     // `--sample` shows a made-up network, `--sample=5000` a large one. `--view=map|services|changes|scans|scripts|reports|settings|new` picks the first view.
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    // A click on a notification. Links can come from anywhere, so all that is taken from one is which plan it is about.
-    let link = args.first().and_then(|a| a.strip_prefix(netsonde_setup::notify::LINK)).map(|uid| uid.trim_end_matches('/').to_string());
+    // A click on a notification.
+    let link = args.first().and_then(|a| a.strip_prefix(netsonde_setup::notify::LINK)).map(tray::known_word);
     if link.is_some() { args.clear() }
-    let link = link.filter(|uid| netsonde_core::Schedule::is_uid(uid));
+    let link = link.flatten();
     // The invisible copy that runs nmap with administrator rights. It has no window and reads nothing else.
     if args.first().is_some_and(|a| a == netsonde_engine::rights::FLAG) { if let Some(pipe) = args.get(1) { netsonde_engine::rights::serve(pipe) } return }
     let data = args.iter().find_map(|a| a.strip_prefix("--data=")).map(PathBuf::from).or_else(|| std::env::var_os("NETSONDE_DATA").map(PathBuf::from));
@@ -94,6 +105,13 @@ fn main() {
         Some("new") => View::New,
         _ => View::List,
     };
+    // Starting it again only brings the window that is there to the front.
+    let which = goes_by(sample.is_some(), data.as_deref());
+    let _only = match netsonde_setup::tray::start(&which, link.as_deref().unwrap_or_default(), Duration::from_secs(10)) {
+        Start::First(only) => only,
+        Start::Handed => return,
+        Start::Stuck => return netsonde_setup::tray::say_stuck(),
+    };
     gpui_kit::application().with_assets(icons::Source).run(move |cx| {
         gpui_kit::init(cx);
         theme::apply(cx);
@@ -108,7 +126,7 @@ fn main() {
             frame::hide_border(window);
             let store = if sample.is_some() { None } else { data_file(data.as_deref()).and_then(|f| Store::open(&f).ok()) };
             let view = cx.new(|cx| Netsonde::new(store, sample, first_view, data, window, cx));
-            if let Some(uid) = link { view.update(cx, |v, cx| v.open_plan(&uid, cx)) }
+            view.update(cx, |v, cx| { v.start_tray(&which, window, cx); if let Some(word) = link { v.open_link(&word, window, cx) } });
             let asked = view.downgrade();
             window.on_window_should_close(cx, move |_, cx| asked.update(cx, |v, cx| v.may_close(cx)).unwrap_or(true));
             view
@@ -118,7 +136,15 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{PORTABLE, Store, portable, take_over};
+    use super::{PORTABLE, Store, goes_by, portable, take_over};
+    use std::path::Path;
+
+    #[test] fn one_window_for_each_place_of_data() {
+        let of = |d: &str| goes_by(false, Some(Path::new(d)));
+        assert_eq!((goes_by(false, None).as_str(), goes_by(true, None).as_str()), ("main", "sample"));
+        assert_eq!(of(r"C:\Data\"), of(r"c:\data"));
+        assert!(of(r"C:\Data") != of(r"C:\Other") && !of(r"C:\Data").contains("Data"));
+    }
 
     #[test] fn a_portable_copy_keeps_its_data_beside_itself() {
         let dir = std::env::temp_dir().join(format!("netsonde-portable-{}", std::process::id()));

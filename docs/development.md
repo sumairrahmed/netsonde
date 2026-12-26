@@ -16,7 +16,9 @@ Nmap must be installed; Netsonde finds it in Program Files or on PATH. Scans use
 
 Scan history is kept in `%LOCALAPPDATA%\Netsonde\netsonde.db`. Set `NETSONDE_DATA` or add `--data=` and a folder to use another one. If a file called `portable.txt` is beside the program, everything is kept in the folder `data` next to it instead.
 
-Planned scans are tasks in Windows' Task Scheduler called "Netsonde scan" and an id. They start the program with `--scheduled=` and that id, which scans without a window (`crates/app/src/scheduled.rs`). A click on a notification opens `netsonde:` and the id; nothing else is taken from such a link.
+Planned scans are tasks in Windows' Task Scheduler called "Netsonde scan" and an id. They start the program with `--scheduled=` and that id, which scans without a window (`crates/app/src/scheduled.rs`). A click on a notification opens `netsonde:` and the id, or one of the words in `crates/app/src/tray.rs`; nothing else is taken from such a link.
+
+Only one Netsonde runs at a time: a second one finds the first by a mutex, hands over what it was started for and ends (`crates/setup/src/tray.rs`). `--sample` and each folder given with `--data=` or `NETSONDE_DATA` count separately, so a test copy can run beside your own. Closing the window hides it; quit from the icon beside the clock.
 
 ## Test
 
@@ -73,7 +75,7 @@ To try it, set `NETSONDE_UPDATES` to `http://127.0.0.1:` and a port, where `/rel
 
 ## Name and logo
 
-The files in [`brand`](../brand) are the source of the logo: `icon.svg` for 32 pixels and up, `icon-small.svg` and `icon-tiny.svg` below that, and one-colour versions. `netsonde.ico` holds nine sizes and is built into the program by `crates/app/build.rs`. The lettering is set in DM Sans (SIL Open Font License) and kept as outlines.
+The files in [`brand`](../brand) are the source of the logo: `icon.svg` for 32 pixels and up, `icon-small.svg` and `icon-tiny.svg` below that, and one-colour versions. `netsonde.ico` holds nine sizes and is built into the program by `crates/app/build.rs`. `python brand/tray.py` makes the one-colour icons for the tray. The lettering is set in DM Sans (SIL Open Font License) and kept as outlines.
 
 `python brand/pictures.py` draws the banner of the README and the picture that GitHub shows with links (`docs/images/social-preview.png`). GitHub takes that one only by hand: Settings, General, Social preview.
 

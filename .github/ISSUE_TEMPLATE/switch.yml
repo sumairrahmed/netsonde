@@ -24,7 +24,7 @@ body:
     id: version
     attributes:
       label: Version of Netsonde
-      placeholder: 0.1.0-alpha.6
+      placeholder: 0.1.0-alpha.7
     validations:
       required: true
   - type: textarea

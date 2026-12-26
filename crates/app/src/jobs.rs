@@ -155,12 +155,13 @@ impl Netsonde {
             self.take_nets(local_networks(false), cx);
             if let Some(i) = self.jobs.running.iter().position(|r| r.id == id) { let run = self.jobs.running.remove(i); self.ended(run, result, cx) }
             self.start_waiting(cx);
+            self.refresh_tray();
             if self.jobs.closing == Closing::WhenDone && !self.busy() { cx.quit() }
             cx.notify();
             return false
         }
         if fresh && self.wants_live() { self.load_live(cx) }
-        if changed { cx.notify() }
+        if changed { self.refresh_tray(); cx.notify() }
         true
     }
 
@@ -173,14 +174,18 @@ impl Netsonde {
         if run.strayed {
             if stale { self.reload(cx) }
             self.message = Some("This PC changed to another network, so the scan was stopped and nothing was saved".into());
+            self.tell_end(&plan.target, format!("The scan of {} was stopped", self.name_of(&plan.target)), "This PC changed to another network, so nothing was saved".into(), cx);
             return
         }
+        if run.job.is_some() && !stopped { let (title, body) = match &result { Ok(_) => (format!("The scripts for {} are through", self.name_of(&plan.target)), "Click to open Netsonde".into()), Err(e) => (format!("The scripts for {} failed", self.name_of(&plan.target)), e.clone()) }; self.tell_end(&plan.target, title, body, cx) }
         if let Some(job) = run.job { return self.finish_scripts(job, &plan.target, result, stopped, cx) }
         let whose = if here { String::new() } else { format!(" of {}", self.name_of(&plan.target)) };
         let keep = |f: &Finished| self.store.as_ref().map(|s| s.save(&plan, &f.scan, &name, &f.xml, &f.neighbors));
         match result {
             Ok(f) if f.scan.complete => {
-                match keep(&f) {
+                let kept = keep(&f);
+                if matches!(kept, Some(Ok(_))) { self.tell_done(&plan.target, cx) }
+                match kept {
                     Some(Err(e)) => self.message = Some(format!("The scan{whose} could not be saved: {e}")),
                     Some(Ok(_)) if !here => self.notice = Some(format!("The scan{whose} is finished. Click the network at the top to open it")),
                     Some(Ok(_)) => { self.showing = None; self.scans.tidy = true; self.scans.picked = None; self.reload(cx) }
@@ -201,6 +206,7 @@ impl Netsonde {
             }
             other => {
                 if stale { self.reload(cx) }
+                if !stopped && !matches!(&other, Ok(f) if f.cancelled) { let why = match &other { Err(e) => e.clone(), Ok(_) => "Nmap stopped before it was finished".into() }; self.tell_end(&plan.target, format!("The scan of {} failed", self.name_of(&plan.target)), why, cx) }
                 match other {
                     Err(e) if !stopped => self.message = Some(format!("The scan{whose} failed: {e}")),
                     Ok(f) if !f.cancelled && !stopped => self.message = Some(format!("Nmap stopped before the scan{whose} was finished. Open the output to see why")),
@@ -211,14 +217,6 @@ impl Netsonde {
     }
 
     // ---- closing
-
-    /// Whether the window may close now. If scans run, it asks first.
-    pub fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.busy() { return true }
-        self.jobs.closing = Closing::Asking;
-        cx.notify();
-        false
-    }
 
     pub fn close_question(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (runs, waits) = (self.jobs.running.len(), self.jobs.waiting.len());
@@ -231,7 +229,7 @@ impl Netsonde {
                 .child(div().mt_2().text_color(c(SOFT)).child(format!("Closing Netsonde stops {}. What was found so far is kept.{text}", if runs > 1 { "them" } else { "it" })))
                 .child(div().mt_6().flex().justify_end().gap_2()
                     .child(plain("close-stop", "Stop and close").on_click(cx.listener(|this, _, _, cx| { this.jobs.waiting.clear(); for r in &mut this.jobs.running { r.stop() } this.jobs.closing = Closing::WhenDone; cx.notify() })))
-                    .child(plain("close-later", "Close when finished").on_click(cx.listener(|this, _, window, cx| { this.jobs.closing = Closing::WhenDone; window.minimize_window(); cx.notify() })))
+                    .child(plain("close-later", "Close when finished").on_click(cx.listener(|this, _, window, cx| { this.jobs.closing = Closing::WhenDone; this.step_aside(window); cx.notify() })))
                     .child(text_button("close-no", "Keep scanning").h(px(36.)).px_4().rounded(px(8.)).font_weight(FontWeight::SEMIBOLD).bg(c(LIME)).text_color(c(GROUND)).hover(|s| s.bg(c(0xc4f03f))).child("Keep scanning").on_click(cx.listener(|this, _, _, cx| { this.jobs.closing = Closing::No; cx.notify() })))))
     }
 

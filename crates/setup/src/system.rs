@@ -4,12 +4,12 @@ use windows_sys::Win32::{
     Foundation::{ERROR_FILE_NOT_FOUND, GetLastError, INVALID_HANDLE_VALUE},
     Storage::FileSystem::{MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW},
     System::{Com::CoTaskMemFree, Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS},
-        Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_DWORD, REG_SZ, RRF_RT_REG_SZ, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW},
+        Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_DWORD, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW},
         SystemInformation::GetSystemWindowsDirectoryW, Threading::{GetExitCodeProcess, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject}},
     UI::Shell::{FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_LocalAppData, FOLDERID_ProgramFiles, FOLDERID_Programs, FOLDERID_PublicDesktop, FOLDERID_UserProgramFiles, KF_FLAG_CREATE, SHGetKnownFolderPath},
 };
 
-fn wide(t: impl AsRef<std::ffi::OsStr>) -> Vec<u16> { t.as_ref().encode_wide().chain([0]).collect() }
+pub(crate) fn wide(t: impl AsRef<std::ffi::OsStr>) -> Vec<u16> { t.as_ref().encode_wide().chain([0]).collect() }
 
 #[derive(Clone, Copy)]
 pub enum Folder { Local, MyPrograms, MyMenu, MyDesktop, Programs, Menu, Desktop }
@@ -51,6 +51,12 @@ pub fn read(hive: Hive, key: &str, name: &str) -> Option<String> {
     if code != 0 { return None }
     buf.truncate((size as usize / 2).saturating_sub(1));
     Some(String::from_utf16_lossy(&buf))
+}
+pub fn read_number(hive: Hive, key: &str, name: &str) -> Option<u32> {
+    let (mut n, mut size) = (0u32, 4u32);
+    // SAFETY: both names end in zero, and `size` is the size of the number in bytes.
+    let code = unsafe { RegGetValueW(hive.key(), wide(key).as_ptr(), wide(name).as_ptr(), RRF_RT_REG_DWORD, ptr::null_mut(), (&raw mut n).cast(), &mut size) };
+    (code == 0).then_some(n)
 }
 pub fn write(hive: Hive, key: &str, name: &str, text: &str) -> io::Result<()> {
     let text = wide(text);

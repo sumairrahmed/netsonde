@@ -12,6 +12,7 @@ netsonde-model.workspace = true
 netsonde-setup.workspace = true
 netsonde-store.workspace = true
 gpui-kit.workspace = true
+async-channel = "2.5"
 raw-window-handle = "0.6"
 
 [build-dependencies]

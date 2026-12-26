@@ -1,6 +1,6 @@
 //! Puts the icon and the name into the program file, where Windows looks for them.
 fn main() {
-    println!("cargo:rerun-if-changed=assets/brand/netsonde.ico");
+    for icon in ["netsonde", "tray-white", "tray-black"] { println!("cargo:rerun-if-changed=assets/brand/{icon}.ico") }
     println!("cargo:rerun-if-changed=netsonde.rc");
     let number = |name: &str| std::env::var(name).unwrap_or_else(|_| "0".into());
     let (a, b, c) = (number("CARGO_PKG_VERSION_MAJOR"), number("CARGO_PKG_VERSION_MINOR"), number("CARGO_PKG_VERSION_PATCH"));

@@ -1,11 +1,11 @@
-//! Notifications of Windows, for scans that ran by themselves. They stay in the notification centre, and a click opens
-//! Netsonde on the network they are about.
+//! Notifications of Windows, for what happens while nobody looks at Netsonde. They stay in the notification centre, and
+//! a click opens Netsonde on what they are about.
 use crate::system::{self, Hive};
 use std::path::Path;
 use windows::{Data::Xml::Dom::XmlDocument, UI::Notifications::{ToastNotification, ToastNotificationManager}, core::HSTRING};
 
 const APP: &str = "Netsonde.App";
-/// What a link in a notification begins with. After it comes only which schedule it is about.
+/// What a link in a notification begins with. After it comes one word that says what it is about.
 pub const LINK: &str = "netsonde:";
 const APP_KEY: &str = r"Software\Classes\AppUserModelId\Netsonde.App";
 const LINK_KEY: &str = r"Software\Classes\netsonde";
@@ -25,14 +25,21 @@ fn introduce(program: &Path, icon: &Path) -> std::io::Result<()> {
     system::write(Hive::Me, &format!(r"{LINK_KEY}\shell\open\command"), "", &format!("\"{}\" \"%1\"", program.display()))
 }
 
+/// A newer one about the same `uid` takes the place of the last.
 pub fn show(program: &Path, icon: &Path, title: &str, body: &str, uid: &str) -> Result<(), String> {
     introduce(program, icon).map_err(|e| e.to_string())?;
     (|| {
         let xml = XmlDocument::new()?;
         xml.LoadXml(&HSTRING::from(text(title, body, uid)))?;
-        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP))?.Show(&ToastNotification::CreateToastNotification(&xml)?)
+        let toast = ToastNotification::CreateToastNotification(&xml)?;
+        toast.SetTag(&HSTRING::from(uid))?;
+        toast.SetGroup(&HSTRING::from(APP))?;
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP))?.Show(&toast)
     })().map_err(|e: windows::core::Error| e.message())
 }
+
+/// Clears a notification that is not true any more.
+pub fn take_back(uid: &str) { let _ = ToastNotificationManager::History().and_then(|h| h.RemoveGroupedTagWithId(&HSTRING::from(uid), &HSTRING::from(APP), &HSTRING::from(APP))); }
 
 /// Takes back what Windows was told, if it leads to this program.
 pub(crate) fn forget(program: &Path) {

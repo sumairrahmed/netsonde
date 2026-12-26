@@ -22,7 +22,7 @@ Start the setup file. **Only for me** needs no administrator rights and lets you
 
 **Updates.** Netsonde looks for a newer version of itself when it starts and once a day while it is open. If there is one, **Update available** appears above Settings. **Update now** downloads the setup file, checks that it is the one the release names, closes Netsonde, updates it and opens it again. Nothing is downloaded or installed before you press that. A portable copy leads to the download page instead: put the new files over the old ones and keep the folder `data`. GitHub is asked for the list of releases and sees your internet address; nothing about you or your networks is sent. You can turn it off under Settings, Updates.
 
-A newer setup file also updates the Netsonde that is there; close Netsonde first. The scan history stays.
+A newer setup file also updates the Netsonde that is there; quit Netsonde first, also in the tray. The scan history stays.
 
 To uninstall, use Settings, Apps in Windows. The scan history stays there too, unless you tick that it should be deleted. Netsonde only deletes files it installed itself.
 
@@ -32,7 +32,7 @@ As long as the files are not signed, Windows may warn that it does not know the 
 
 The portable zip holds a folder that can be put anywhere, also on a USB stick. Start `netsonde.exe` in it. Everything Netsonde keeps goes into the folder `data` beside it, as long as `portable.txt` is there; apart from reports you save, and files in Windows' temporary folder that are deleted after each scan. Unpack the whole zip first: started from inside it, the program does not see `portable.txt` and uses the normal folder in your Windows profile. Do not put the folder into Program Files, where it may not write.
 
-It starts with an empty history. To take an existing one along, close Netsonde and copy `netsonde.db` from `%LOCALAPPDATA%\Netsonde` into `data`. The history is not encrypted, so look after the stick.
+It starts with an empty history. To take an existing one along, quit Netsonde and copy `netsonde.db` from `%LOCALAPPDATA%\Netsonde` into `data`. The history is not encrypted, so look after the stick.
 
 ## New scan
 
@@ -93,7 +93,15 @@ You can open another network meanwhile, and scan it too. Up to three networks ar
 
 **Stop** ends a scan and keeps what it had found by then. Such a scan is listed as "Stopped". It is not compared with others, because half a scan would make devices look gone.
 
-If you close Netsonde during a scan, it asks whether to go on, to close when the scan is finished, or to stop it.
+Closing the window does not stop a scan: Netsonde stays in the tray, beside the clock. If you quit during a scan, it asks whether to go on, to close when the scan is finished, or to stop it.
+
+## In the tray
+
+When you close the window, Netsonde keeps running as an icon beside the clock. Windows may put it behind the small arrow there; drag it out to keep it in sight. A click opens the window, and a right-click offers **Settings** and **Quit Netsonde**. While a scan runs, the icon says how far it is when you point at it.
+
+Notifications tell you that Netsonde stays in the tray, how a scan ended while you were doing something else, what a planned scan found, and that there is a new version. **Settings, Closing and notifications** turns each of them off, makes the icon monotone, or lets Netsonde quit when its window is closed.
+
+Only one Netsonde runs at a time. Starting it again brings the open window to the front, also if you start another copy, such as a portable one.
 
 ## Scans from Nmap and Zenmap
 
@@ -196,6 +204,7 @@ Choices count at once; there is nothing to save. They are kept with the scan his
 | Networks and history | Names for networks, how long scans are kept, and deleting the history of a network |
 | Reports | Folder, file type for lists, and whether hardware addresses and your notes about devices are included |
 | Display | Text size (the whole window grows along, as far as it has room) and a 12 or 24-hour clock |
+| Closing and notifications | Whether Netsonde stays in the tray when its window is closed, a colored or monotone icon there, and which notifications you get |
 | Updates | This version, whether there is a newer one, and whether Netsonde looks for it |
 | About and privacy | Licences, and what leaves this PC |
 
