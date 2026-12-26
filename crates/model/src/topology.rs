@@ -92,6 +92,8 @@ const LOOSE: &str = "On no switch";
 /// the cable of each. The last branch is for devices that no switch sees.
 pub fn cabled(net: &Network, c: &Cabling) -> (Option<usize>, Vec<Branch>, HashMap<usize, String>) {
     let root = net.rows.iter().position(|r| r.host.kind == Kind::Router);
+    // "Gi1/0/5" speaks for itself, and "5" does not.
+    let port = |name: &str| if name.starts_with(|c: char| c.is_ascii_digit()) { format!("Port {name}") } else { name.to_string() };
     let mut notes = HashMap::new();
     let mut on: Vec<Vec<(usize, usize)>> = vec![vec![]; c.switches.len()];
     let mut loose = vec![];
@@ -101,11 +103,11 @@ pub fn cabled(net: &Network, c: &Cabling) -> (Option<usize>, Vec<Branch>, HashMa
         if let Some(x) = cable {
             let j = &c.switches[x.switch].jacks[x.jack];
             // One cable can carry several devices, and then there is something in between that was not asked.
-            notes.insert(i, if x.shared > 1 { format!("Port {}, with {} more", j.name, x.shared - 1) } else { format!("Port {}", j.name) });
+            notes.insert(i, if x.shared > 1 { format!("{}, shared", port(&j.name)) } else { port(&j.name) });
         }
         if let Some(s) = is_switch {
-            let up = (0..c.switches[s].jacks.len()).find_map(|j| Some((j, c.leads_to(s, j)?)));
-            notes.insert(i, up.map_or_else(|| "The switch itself".into(), |(j, o)| format!("Port {} to {}", c.switches[s].jacks[j].name, c.switches[o].name)));
+            let up = (0..c.switches[s].jacks.len()).find_map(|j| c.leads_to(s, j));
+            notes.insert(i, up.map_or_else(|| "The switch itself".into(), |o| format!("To {}", c.switches[o].name)));
             // Before everything that hangs on it.
             on[s].push((0, i));
         } else if Some(i) == root { if let (Some(x), Some(n)) = (cable, notes.get_mut(&i)) { *n = format!("{n} of {}", c.switches[x.switch].name) } }
@@ -210,7 +212,7 @@ mod tests {
         let c = Cabling { at: 0, switches: vec![Switch { addr: at, name: "sw-1".into(), about: String::new(), own: vec![mac(1)], jacks: vec![jack("1", vec![mac(root)]), jack("2", vec![mac(9)]), jack("3", vec![mac(4), mac(5)])] }] };
         let (r, list, notes) = cabled(&net, &c);
         assert_eq!((r, list.len(), list[0].name.as_str(), &list[0].rows, list[1].name.as_str()), (Some(root), 2, "sw-1", &vec![1, 9, 4, 5], LOOSE));
-        assert_eq!([&notes[&root], &notes[&9], &notes[&4], &notes[&1]], ["Port 1 of sw-1", "Port 2", "Port 3, with 1 more", "The switch itself"]);
+        assert_eq!([&notes[&root], &notes[&9], &notes[&4], &notes[&1]], ["Port 1 of sw-1", "Port 2", "Port 3, shared", "The switch itself"]);
         let all: usize = list.iter().map(Branch::count).sum();
         assert_eq!(all, net.rows.len() - 1, "every device once");
     }

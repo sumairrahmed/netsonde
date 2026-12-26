@@ -145,7 +145,7 @@ impl Netsonde {
             list_scroll: UniformListScrollHandle::new(), line_scroll: UniformListScrollHandle::new(), _search,
         };
         match sample {
-            Some(n) => { this.net = sample::network(n); this.after_load(cx); this.load_scans(cx) }
+            Some(n) => { this.net = sample::network(n); this.after_load(cx); this.load_scans(cx); this.load_plans() }
             None => { this.load_places(); this.reload(cx) }
         }
         if sample.is_none() { this.check_plans(cx); Self::watch_nets(cx); Self::watch_updates(cx) }

@@ -237,12 +237,20 @@ impl Netsonde {
 
     // ---- plans
 
-    pub fn load_plans(&mut self) { self.jobs.plans = self.store.as_ref().and_then(|s| s.schedules().ok()).unwrap_or_default() }
+    pub fn load_plans(&mut self) {
+        if self.sample {
+            // Once, so that trying the buttons has an effect.
+            if self.jobs.plans.is_empty() { for (p, name) in netsonde_model::sample::plans() { self.names.insert(p.target.clone(), name.into()); self.jobs.plans.push(p) } }
+            return
+        }
+        self.jobs.plans = self.store.as_ref().and_then(|s| s.schedules().ok()).unwrap_or_default();
+    }
 
     fn program() -> Result<PathBuf, String> { std::env::current_exe().map_err(|e| e.to_string()) }
 
     /// Tells Windows and the file. If Windows does not take it, nothing is kept, so that the list never says otherwise.
     pub fn set_plan(&mut self, s: Schedule) -> Result<(), String> {
+        if self.sample { for p in self.jobs.plans.iter_mut().filter(|p| p.uid == s.uid) { *p = s.clone() } return Ok(()) }
         let store = self.store.as_ref().ok_or("The file for scan history could not be opened")?;
         if s.paused { tasks::cancel(&s.uid)? } else { tasks::plan(&s.uid, &Self::program()?, &task_words(&s.uid, self.data.as_deref()), s.every, s.at)? }
         store.set_schedule(&s).map_err(|e| e.to_string())?;
@@ -252,6 +260,7 @@ impl Netsonde {
 
     fn delete_plan(&mut self, uid: &str, cx: &mut Context<Self>) {
         self.jobs.asking = None;
+        if self.sample { self.jobs.plans.retain(|p| p.uid != uid); return cx.notify() }
         let done = tasks::cancel(uid).and_then(|_| self.store.as_ref().map_or(Ok(()), |s| s.delete_schedule(uid).map_err(|e| e.to_string())));
         match done { Ok(()) => self.notice = Some("The planned scan was deleted. Its results stay".into()), Err(e) => self.message = Some(format!("The planned scan could not be deleted. {e}")) }
         self.load_plans();

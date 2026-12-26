@@ -130,7 +130,7 @@ A scan sees every device one step from the router and cannot tell how it is plug
 2. Scan the network, so that the devices and their hardware addresses are known.
 3. Open **Map, Cables**, type the addresses of the switches and the password, and press **Read**.
 
-- "Port 5, with 3 more" means that several devices are behind that port: something is in between that was not asked, such as an access point or a small switch.
+- "Shared" means that several devices are behind that port: something is in between that was not asked, such as an access point or a small switch.
 - "On no switch" are devices that no switch knew at that moment. Switches forget a device after some minutes of silence, so read them soon after a scan.
 - Devices on other networks have no known hardware address and cannot be placed.
 - What was read is kept until you read again, and the map says from when it is.

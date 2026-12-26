@@ -35,7 +35,7 @@ impl Netsonde {
     /// Reads what is kept for the network on show.
     pub fn load_cables(&mut self) {
         if let Some(s) = self.cables.stop.take() { s.store(true, Ordering::Relaxed) }
-        self.cables.read = self.store.as_ref().and_then(|s| s.cabling(&self.target).ok().flatten());
+        self.cables.read = if self.sample { Some(netsonde_model::sample::cabling()) } else { None }.or_else(|| self.store.as_ref().and_then(|s| s.cabling(&self.target).ok().flatten()));
         (self.cables.open, self.cables.errors) = (false, vec![]);
     }
 

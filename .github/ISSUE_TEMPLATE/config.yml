@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Manual
+    url: https://github.com/sumairrahmed/netsonde/blob/main/docs/manual.md
+    about: Every screen, and what is sent over the network
+  - name: Questions about Nmap itself
+    url: https://nmap.org/docs.html
+    about: Netsonde is not made by the Nmap Project

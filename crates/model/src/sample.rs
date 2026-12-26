@@ -1,6 +1,6 @@
 //! A made-up office network for `netsonde --sample`, to check the design and large lists without scanning anyone.
 use crate::{Network, checks::Asked, now};
-use netsonde_core::{Rules, Coverage, Expected, Host, Kind, Port, Scan};
+use netsonde_core::{Cabling, Every, Jack, Profile, Rules, Schedule, Switch, Target, Coverage, Expected, Host, Kind, Port, Scan};
 use std::{collections::HashSet, net::{IpAddr, Ipv4Addr}};
 
 const W: &str = "Windows 11";
@@ -66,7 +66,7 @@ pub fn scans(count: usize) -> [Scan; 2] {
         }
         after.push(h);
     }
-    let scan = |started, hosts| Scan { started, finished: Some(started + 41), args: "nmap -sT -sV".into(), nmap_version: String::new(), coverage: Coverage::all(), udp: Default::default(), hosts, complete: true, scripts: vec![], checked: None };
+    let scan = |started, hosts| Scan { started, finished: Some(started + 41), args: "nmap -sT -sV -T4 192.168.10.0/24".into(), nmap_version: String::new(), coverage: Coverage::all(), udp: Default::default(), hosts, complete: true, scripts: vec![], checked: None };
     let t = now();
     [scan(t - 13 * 86400, before), scan(t - 600, after)]
 }
@@ -101,6 +101,27 @@ pub fn marks(scans: &[Scan]) -> Vec<(i64, Expected)> {
     scans.iter().enumerate().map(|(i, s)| (i as i64 + 1, if i + 1 < scans.len() { Expected { devices: devices(s), ..Default::default() } } else { Expected::default() })).collect()
 }
 
+/// How that office is cabled: a switch for the servers and one for the second floor, each with an access point.
+pub fn cabling() -> Cabling {
+    let mac = |name: &str| HOSTS.iter().find(|h| h.1 == name).map(|h| format!("02:00:5E:00:00:{:02X}", h.0)).unwrap_or_default();
+    let core: [(&str, &[&str]); 6] = [("Gi1/0/1", &["gw-01"]), ("Gi1/0/2", &["dc-01"]), ("Gi1/0/3", &["dc-02"]), ("Gi1/0/4", &["files-01"]), ("Gi1/0/8", &["web-01", "web-02", "db-01"]), ("Gi1/0/12", &["ap-lobby", ""])];
+    let floor: [(&str, &[&str]); 8] = [("Gi1/0/1", &["printer-01"]), ("Gi1/0/2", &["printer-02"]), ("Gi1/0/3", &["printer-03"]), ("Gi1/0/5", &["ws-101"]), ("Gi1/0/6", &["ws-102"]), ("Gi1/0/7", &["ws-105"]), ("Gi1/0/9", &["ws-107"]), ("Gi1/0/16", &["ap-floor2", "ws-103", "ws-104", "ws-106"])];
+    let jacks = |own: &[(&str, &[&str])], others: &[(&str, &[&str])], other: &str| {
+        let jack = |name: &str, macs: Vec<String>| Jack { name: name.into(), macs, ..Default::default() };
+        let mut all: Vec<Jack> = own.iter().map(|(p, names)| jack(p, names.iter().map(|n| mac(n)).collect())).collect();
+        all.push(Jack { neighbor: other.into(), neighbor_mac: mac(other), neighbor_port: "Gi1/0/24".into(), ..jack("Gi1/0/24", others.iter().flat_map(|o| o.1).chain([&other]).map(|n| mac(n)).collect()) });
+        all
+    };
+    let switch = |n: u8, name: &str, jacks| Switch { addr: Ipv4Addr::new(192, 168, 10, n), name: name.into(), about: "Cisco IOS".into(), own: vec![mac(name)], jacks };
+    Cabling { at: now() - 300, switches: vec![switch(2, "sw-core", jacks(&core, &floor, "sw-floor2")), switch(3, "sw-floor2", jacks(&floor, &core, "sw-core"))] }
+}
+
+/// Scans planned there, with a name for each network.
+pub fn plans() -> Vec<(Schedule, &'static str)> {
+    let plan = |uid: &str, net: &str, kind: Profile, every, at, ago: i64, result: &str| Schedule { uid: uid.into(), target: Target::parse(net).unwrap_or_else(|_| Target::this_pc()), name: kind.label().into(), options: kind.options(), every, at, paused: false, last: Some(now() - ago), result: result.into() };
+    vec![(plan("0000000000000001", "192.168.10.0/24", Profile::Services, Every::Day, 120, 9 * 3600, "1 new device, 3 ports opened"), "Office"), (plan("0000000000000002", "192.168.20.0/24", Profile::Quick, Every::Hours(1), 0, 1500, "No change"), "Warehouse"), (plan("0000000000000003", "192.168.30.0/24", Profile::AllPorts, Every::Week(6), 180, 6 * 86400, "No change"), "Shop")]
+}
+
 /// Made-up answers in the words nmap would use, so that they are read as real ones are.
 pub fn script_runs(net: &Network) -> Vec<Asked> {
     let t = now();
@@ -130,3 +151,16 @@ pub fn script_runs(net: &Network) -> Vec<Asked> {
 
 pub fn network(count: usize) -> Network { with_rules(count, &Rules::default()) }
 pub fn with_rules(count: usize, rules: &Rules) -> Network { Network::from_scans(&history(count), &Expected::default(), rules) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test] fn every_sample_device_has_its_place() {
+        let net = network(22);
+        let (root, list, notes) = crate::cabled(&net, &cabling());
+        assert_eq!((list.iter().map(|b| format!("{} {}", b.name, b.count())).collect::<Vec<_>>(), root), (vec!["sw-core 9".to_string(), "sw-floor2 12".into()], Some(0)));
+        let of = |name: &str| net.rows.iter().position(|r| r.host.name.as_deref() == Some(name)).map(|i| notes[&i].as_str()).unwrap();
+        assert_eq!([of("dc-01"), of("web-01"), of("ws-104"), of("sw-floor2")], ["Gi1/0/2", "Gi1/0/8, shared", "Gi1/0/16, shared", "To sw-core"]);
+    }
+}

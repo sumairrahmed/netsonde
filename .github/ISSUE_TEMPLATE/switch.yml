@@ -1,0 +1,34 @@
+name: How cabling works with my switch
+description: It worked, or it did not. Both help, because this was only tried with simulated switches
+labels: [cabling]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Issues are public.** Never post the SNMP password, and leave out real addresses and names.
+  - type: input
+    id: switch
+    attributes:
+      label: Maker and model of the switch
+      placeholder: Aruba 2530-24G
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: How did it go?
+      options: [Everything is on the right port, Some devices are on the wrong port or missing, It answered but showed nothing, It did not answer]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of Netsonde
+      placeholder: 0.1.0-alpha.6
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: What was wrong, or what the message said
+      description: Also useful - whether you use VLANs, and whether other SNMP programs can read this switch

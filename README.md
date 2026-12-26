@@ -38,11 +38,15 @@ It is written in Rust and draws its own window with [GPUI](https://www.gpui.rs).
 <table>
   <tr>
     <td width="50%"><img src="docs/images/changes.png" alt="The list of changes to review"><br><b>Changes</b>: what is new since last time</td>
-    <td width="50%"><img src="docs/images/map.png" alt="The map with devices grouped by type"><br><b>Map</b>: an open canvas you can arrange</td>
+    <td width="50%"><img src="docs/images/cables.png" alt="The map with every device on the port of its switch"><br><b>Cabling</b>: which device is on which port, told by your switches</td>
   </tr>
   <tr>
+    <td><img src="docs/images/scans.png" alt="Planned scans above the list of finished ones"><br><b>Planned scans</b>: Windows starts them, also when Netsonde is closed</td>
     <td><img src="docs/images/newscan.png" alt="Setting up a new scan, with the Nmap command beside it"><br><b>New scan</b>: every choice shows in the command</td>
+  </tr>
+  <tr>
     <td><img src="docs/images/scripts.png" alt="Ready checks with their answers"><br><b>Scripts</b>: checks with plain answers</td>
+    <td><img src="docs/images/map.png" alt="The map with devices grouped by type"><br><b>Map</b>: an open canvas you can arrange</td>
   </tr>
 </table>
 
@@ -110,6 +114,10 @@ Scanning networks without permission can be illegal. Use Netsonde on networks yo
 ## Not there yet
 
 IPv6, SNMP version 3 for switches, and scripts over UDP. The [plan](PLAN.md) says what comes next.
+
+## Something wrong, or missing?
+
+[Tell me](https://github.com/sumairrahmed/netsonde/issues/new/choose). Reports about managed switches help most right now, because the cabling has only been tried with simulated ones. Issues are public, so leave out addresses, names and passwords of your network.
 
 ## More
 
