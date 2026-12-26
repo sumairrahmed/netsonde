@@ -75,4 +75,6 @@ To try it, set `NETSONDE_UPDATES` to `http://127.0.0.1:` and a port, where `/rel
 
 The files in [`brand`](../brand) are the source of the logo: `icon.svg` for 32 pixels and up, `icon-small.svg` and `icon-tiny.svg` below that, and one-colour versions. `netsonde.ico` holds nine sizes and is built into the program by `crates/app/build.rs`. The lettering is set in DM Sans (SIL Open Font License) and kept as outlines.
 
+`python brand/pictures.py` draws the banner of the README and the picture that GitHub shows with links (`docs/images/social-preview.png`). GitHub takes that one only by hand: Settings, General, Social preview.
+
 Before December 2026 the program was called Sonde. On its first start, Netsonde moves `%LOCALAPPDATA%\Sonde\sonde.db` to its own folder. While the old program is still open, the file is used where it is.

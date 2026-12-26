@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/banner.png" alt="Netsonde: see every device on your network, and what changed" width="100%">
+  <img src="docs/images/banner.png" alt="Netsonde: know what’s new on your network. The app shows a list of devices with the ports that opened and closed" width="100%">
 </p>
 
 # Netsonde
