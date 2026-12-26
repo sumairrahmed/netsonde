@@ -20,6 +20,7 @@ foreach ($p in $meta.packages | Sort-Object name, version) {
 Add-Text 'Lucide icons' (Get-Content "$root\crates\app\assets\icons\LICENSE-LUCIDE" -Raw)
 $rule = '=' * 100
 $o = [Text.StringBuilder]::new()
+[void]$o.AppendLine("$((Get-Content "$root\NOTICE" -Raw).Trim())`n`nNetsonde is licensed under the Apache License 2.0:`n`n$((Get-Content "$root\LICENSE" -Raw).TrimEnd())`n`n$rule`n")
 [void]$o.AppendLine("Netsonde includes the work of others. This file names it and holds the licences it came with.`n")
 [void]$o.AppendLine("SQLite is in the public domain. The Rust standard library is under MIT or Apache-2.0.`n")
 [void]$o.AppendLine("Libraries`n"); $list | ForEach-Object { [void]$o.AppendLine("  $($_ -replace "`t", '  ')") }

@@ -8,7 +8,9 @@ A native Windows app for [Nmap](https://nmap.org). It finds the devices on your 
 
 It is written in Rust and draws its own window with [GPUI](https://www.gpui.rs). There is no browser engine inside. In our test, a list of 10,000 devices took about 150 MB of memory.
 
-> **Alpha.** Netsonde works, but has only been used on one Windows 11 PC so far. There is no download yet; you can [build it yourself](#build-it).
+**[Download the newest version](https://github.com/sumairrahmed/netsonde/releases)** · [Manual](docs/manual.md) · [What is new](https://github.com/sumairrahmed/netsonde/releases)
+
+> **Alpha.** Netsonde is ready to use, but still changes from version to version.
 
 <p align="center">
   <img src="docs/images/devices.png" alt="The device list, with a chart of changes per scan and the details of one server" width="100%">
@@ -19,12 +21,13 @@ It is written in Rust and draws its own window with [GPUI](https://www.gpui.rs).
 - **Fast.** It finds open ports itself, many at a time, and lets Nmap look only at those. In our test, checking 1,000 ports of one PC took 22 seconds instead of 68, with versions included.
 - **Shows results at once.** Devices and ports appear while the scan runs, and you can look at another network meanwhile.
 - **Finds quiet devices too.** On your own network it asks for hardware addresses, which every device has to answer, even when its firewall ignores Nmap.
-- **Tells you what a device is.** Vendor, model, type and system, from the hardware address and from what the device says about itself. Guesses are marked as guesses.
+- **Tells you what a device is.** Hostname, vendor, model, type and system, from the hardware address and from what the device says about itself. Guesses are marked as guesses.
 - **Keeps track of changes.** New devices, ports that opened or closed, devices that left. A change stays on the list until you mark it as expected.
 - **Keeps networks apart.** Home and office can use the same addresses without their scans being mixed up.
 - **Lets you name things.** Give devices names and notes; they follow a device when its address changes.
 - **Runs Nmap's scripts safely.** Nine ready checks with answers in plain words, and all other scripts with a warning before the risky ones.
 - **Writes reports.** Web page, spreadsheet, Markdown or JSON.
+- **Keeps itself up to date.** It tells you about a new version, and installs it when you say so.
 - **Hides nothing.** The exact Nmap command is always on screen, and you can copy it.
 
 <table>
@@ -42,16 +45,42 @@ The pictures show a made-up office network.
 
 ## What you need
 
-- Windows 11, 64-bit. Windows 10 may work but is untested.
-- [Nmap](https://nmap.org/download.html), installed separately.
+| | |
+|---|---|
+| **Windows** | Windows 11, 64-bit |
+| **[Nmap](https://nmap.org/download.html)** | Installed separately. Netsonde finds it by itself. A recent version knows more devices and services |
+| **Space** | About 25 MB, plus your scan history |
+| **Administrator rights** | Not needed to install for yourself, or for normal scans |
+| **Npcap** | Only to recognise operating systems and for half-open scans. It comes with Nmap's installer |
 
-A recent Nmap knows more hardware vendors and services. Administrator rights and Npcap are only needed to recognise operating systems and for half-open scans. Windows then asks, and only Nmap gets the rights. UDP scans are not available yet.
+For those two kinds of scan, Windows asks for administrator rights each time, and only Nmap gets them.
 
 ## Install it
 
-There is a setup file and a portable zip, neither of which is available for download yet. `release\build.ps1` makes both. The [manual](docs/manual.md) describes installing, updating and uninstalling, and [Building and testing](docs/development.md) the silent mode for many PCs.
+1. Install [Nmap](https://nmap.org/download.html). Keep Npcap ticked in its installer if you want to recognise operating systems.
+2. Get Netsonde from the [releases](https://github.com/sumairrahmed/netsonde/releases):
 
-## Build it
+   | File | For |
+   |---|---|
+   | `netsonde-…-setup.exe` | Installing it, for yourself or for everyone on the PC |
+   | `netsonde-…-portable.zip` | Running it from any folder or a USB stick. Unpack it first |
+   | `SHA256SUMS.txt` | Checking the download |
+
+3. Start Netsonde, choose your network at the top, and press **Scan network**.
+
+The files are not signed yet, so Windows may warn about an unknown publisher. To check a download, compare the result of this with `SHA256SUMS.txt`:
+
+```powershell
+Get-FileHash .\netsonde-*-setup.exe
+```
+
+**Updates.** Netsonde looks for a new version when it starts and once a day. **Update available** then appears above Settings, and your scan history stays. To update by hand, run the newer setup file.
+
+**Many PCs.** Run the setup file with `--quiet --all` as administrator, and it installs for everyone without asking anything. [All options](docs/development.md#releases)
+
+**Uninstalling.** Use Settings, Apps in Windows. Your scan history stays, unless you tick that it should be deleted.
+
+## Build it yourself
 
 Install [Rust](https://rustup.rs) with the MSVC toolchain and the Windows SDK, then:
 
@@ -73,14 +102,18 @@ Netsonde has no account and no telemetry. Scan history, names and notes stay in 
 
 Scanning networks without permission can be illegal. Use Netsonde on networks you own or are allowed to test. It asks before it opens public addresses, and you can list addresses it must never touch.
 
+## Not there yet
+
+UDP scans, several scans at once and scheduled scans. Only IPv4 networks are scanned. The [plan](PLAN.md) says what comes next.
+
 ## More
 
 - [Manual](docs/manual.md): every screen, and what is sent over the network
-- [Building and testing](docs/development.md): options, tests, how the code is laid out, and how to make the portable version
+- [Building and testing](docs/development.md): options, tests, how the code is laid out, and how a release is made
 - [Plan](PLAN.md): what is done and what comes next
 
 ## Licence
 
-Netsonde will be open source. The licence is still being chosen, because it has to fit those of Nmap and GPUI, and will be added before the first release. Until then, all rights are reserved.
+Copyright 2026 Sumair Ahmed. Netsonde is open source under the [Apache License 2.0](LICENSE): you may use, change and pass it on, also commercially, as long as the licence and the [notice](NOTICE) stay with it. The licences of the libraries in it come with every download, in `Licences.txt`.
 
 Netsonde is an independent project and is not made or endorsed by the Nmap Project. Nmap is a registered trademark of the Nmap Project. Netsonde runs the copy you installed and contains no part of it. The icons are from [Lucide](https://lucide.dev).

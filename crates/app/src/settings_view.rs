@@ -445,7 +445,7 @@ impl Netsonde {
             .child(img("brand/logo.svg").h(px(44.)).w(px(44. * 5.29)).flex_none().mb_2())
             .child(div().flex_none().child("Netsonde has no account and sends nothing about you or your networks to its makers."))
             .child(div().flex_none().text_color(c(SOFT)).child("Three things can reach others. To find the names of devices, Nmap asks the DNS server this PC uses. And a script marked “Tells an outside service” does what it says, but only after you agree. And unless you turn it off under Updates, GitHub is asked for a newer version."))
-            .child(div().flex_none().text_color(c(SOFT)).child("Nmap is a separate program with a licence of its own. Netsonde starts the one on this PC and contains nothing of it. The names of hardware vendors are read from its files too, so looking one up sends nothing."))
+            .child(div().flex_none().text_color(c(SOFT)).child("Netsonde is open source, under the Apache License 2.0. Nmap is a separate program with a licence of its own. Netsonde starts the one on this PC and contains nothing of it. The names of hardware vendors are read from its files too, so looking one up sends nothing."))
             .child(div().flex_none().flex().child(button("licences", if open { "Hide licences" } else { "Licences" }).on_click(cx.listener(|this, _, _, cx| { this.prefs.licences = !this.prefs.licences; cx.notify() }))))
             .when(open, |d| d.child(div().flex_1().min_h(px(160.)).relative().border_t_1().border_color(c(RAISED)).child(uniform_list("licence-list", n, move |range, _, _| range.map(|i| {
                 let (name, licence) = lines[i];

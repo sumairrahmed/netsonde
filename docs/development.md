@@ -44,7 +44,7 @@ pwsh release\build.ps1
 
 This makes the installer and the portable zip in `release\out`, with checksums. The first run compiles every library again, because the program for other PCs is built differently: the C runtime is part of it, so that a new Windows needs nothing else, and file paths of the PC it was built on are left out. The script stops if it still finds the user or computer name in the program. It works offline once the libraries are there.
 
-`Licences.txt` goes into the zip. `release\licences.ps1` collects it from the libraries that are really in the program.
+`Licences.txt` goes into the zip and the installer. It begins with Netsonde's own [licence](../LICENSE), Apache-2.0. `release\licences.ps1` collects it from the libraries that are really in the program.
 
 **Installer.** `release\setup.ps1` makes it from the program and the licence texts. It is `netsonde.exe` itself with a package behind it, which `crates/setup` reads and `crates/app/src/setup_view.rs` shows, so there is no second program and nothing is downloaded. It installs for one person without administrator rights, or for everyone in Program Files, in which case Windows asks and an invisible copy does the work. The uninstaller is the installed program with `--uninstall`.
 
@@ -67,7 +67,7 @@ An update is only used if it comes from the release page and matches its checksu
 
 To try it, set `NETSONDE_UPDATES` to `http://127.0.0.1:` and a port, where `/releases` answers like GitHub. Other addresses are not accepted.
 
-**Before publishing.** The files are not signed, so Windows SmartScreen warns people who download them. The licence question in [PLAN.md](../PLAN.md) has to be settled first.
+**Before publishing.** The files are not signed, so Windows SmartScreen warns people who download them. Signing them would end that.
 
 ## Name and logo
 

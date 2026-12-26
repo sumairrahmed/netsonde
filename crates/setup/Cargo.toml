@@ -3,6 +3,7 @@ name = "netsonde-setup"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 netsonde-engine.workspace = true

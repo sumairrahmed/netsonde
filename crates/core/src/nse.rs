@@ -137,6 +137,8 @@ fn fits(code: &str) -> Fits {
         return if rule(code, "hostrule").is_some() { Fits::Device } else if rule(code, "prerule").is_some() { Fits::Network } else { Fits::AnyPort };
     };
     if port.contains("shortport.http") { return Fits::http() }
+    // Since Nmap 7.9x. Before, each script named the port itself.
+    if port.contains("shortport.ssh") { return Fits::ports(&[22], &["ssh"]) }
     if port.contains("shortport.ssl") || port.contains("sslcert") { return Fits::tls() }
     let quoted: Vec<&str> = port.split(['"', '\'']).skip(1).step_by(2).collect();
     if quoted.contains(&"udp") && !quoted.contains(&"tcp") { return Fits::Udp }
@@ -287,6 +289,7 @@ mod tests {
 
     #[test] fn tells_what_a_script_looks_at() {
         assert_eq!(read("portrule = shortport.http").fits, Fits::http());
+        assert_eq!(read("portrule = shortport.ssh").fits, Fits::ports(&[22], &["ssh"]));
         assert_eq!(read("portrule = function(host, port)\n  return shortport.ssl(host, port)\nend").fits, Fits::tls());
         assert_eq!(read("portrule = shortport.portnumber(161, \"udp\", {\"open\", \"open|filtered\"})").fits, Fits::Udp);
         assert_eq!(read("hostrule = function(host) return smb.get_port(host) ~= nil end").fits, Fits::ports(&[445, 139], &["microsoft-ds", "netbios-ssn"]));

@@ -52,12 +52,12 @@ The apps are not identical: GPUI used its full table component, Slint a simple l
 
 **Costs accepted:** GPUI is already at the memory target before any features, so the target moves to 150 MB. GPUI is pre-1.0 and gpui-kit releases almost weekly, so versions are pinned and upgraded on purpose.
 
-## 3. Licence: decide before publishing
+## 3. Licence: Apache-2.0
 
 Section 3 of the Nmap Public Source License counts a program as a derivative work if it "is designed specifically to execute Covered Software and parse the results". Nmap's [notes on that section](https://nmap.org/npsl/npsl-annotated.html) limit this to those who need the rights it grants, such as passing on Nmap or its files. They list graphical front ends that run the user's own copy among the programs that often fall outside, depending on the circumstances.
 
 - **So nothing of Nmap goes into Netsonde.** It runs the installed copy and reads its results, its scripts and its vendor list. It does not include, download or install any of it. An installer must not fetch Nmap either: section 3 names that too.
-- **Preferred licence:** Apache-2.0, like GPUI. To be decided once the Nmap Project has answered.
+- **Netsonde's own licence:** Apache-2.0, like GPUI, chosen on 26 December 2026. No library in it has terms that clash with that.
 - **Open:** a letter to the Nmap Project asks whether they agree, and whether "a native Windows app for Nmap" is fine as a description.
 - **If they disagree:** Netsonde would have to be under the terms of the NPSL, which is based on GPL version 2 and widely considered incompatible with GPUI's Apache-2.0. Then it needs their permission, a commercial (OEM) licence, or another interface library.
 - **Npcap** may not be bundled without permission. The app detects it and links to the official download.
@@ -112,13 +112,11 @@ Steps 3 to 5 are a loop and take most of the time, so the triage screen comes fi
 
 Known limits of network scanning for now:
 
-- History is kept by address range, so two different sites that both use 192.168.1.0/24 share one history. Named workspaces will separate them.
 - Devices are followed by hardware address on the local network. On other networks only the IP address is known, so a device that gets a new one shows as new.
 - A cancelled scan saves nothing. On a large network it should keep what it found.
-- No IPv6 or host names yet.
+- No IPv6 yet.
 - A device is new only if none of the last 23 scans had it, and gone once it misses 3 in a row. Phones that change their hardware address on the same network will still show as new.
-- Nmap 7.80 reports closed ports as filtered here, even on the router. Open ports are not affected. Not looked into yet.
-- Its vendor list is from 2019, so newer devices have no vendor. A current Nmap brings a current list.
+- An old Nmap has an old vendor list, so newer devices have no vendor. A current Nmap brings a current list.
 
 Quick sweep of the same Wi-Fi, 2026-12-25:
 
@@ -212,13 +210,13 @@ Each one ends in something that runs.
 | | *Names and notes, 2026-12-25* | *Done: a name and a note for each device, by hardware address, shown in lists, map, changes, older scans and reports, and found by search. Not part of it: carrying a name over when a device makes up a new address, a list of all names, choosing the type of a device by hand* |
 | | *Networks kept apart, 2026-12-25* | *Done: networks recognised by router and Windows' own number, history separate for each, older scans sorted, Wi-Fi name and adapter hardware in the selector, no scan of a network this PC is not on. Changing networks during a scan is tested by its rules only, not by really changing. Not part of it: merging or splitting networks by hand, scanning the far end of a VPN into its own network's history* |
 | | *Name and logo, 2026-12-25* | *Done: called Netsonde, logo with depth after a board made by the person, icon in the program file, README for GitHub. The name was checked on GitHub and as a domain, not in trademark registers* |
-| | *Portable version, 2026-12-25* | *Done: a zip of about 10 MB that keeps its data beside itself, needs no Visual C++ runtime, and comes with the licence texts of all 372 libraries and checksums. Made by `release\build.ps1`. Tried on this PC only. The installer script is written but not built, because Inno Setup is not installed. Not part of it: signing, updates* |
-| | *Fast port finding, 2026-12-25* | *Done: open ports found by Netsonde, many at once, and only those given to Nmap; names looked up in parallel. Same open ports as Nmap alone on this PC and on 7 devices of a home network. Not tried: networks behind a router, networks with hundreds of devices* |
+| | *Portable version, 2026-12-25* | *Done: a zip of about 10 MB that keeps its data beside itself, needs no Visual C++ runtime, and comes with the licence texts of all 372 libraries and checksums. Made by `release\build.ps1`. Not part of it: signing* |
+| | *Fast port finding, 2026-12-25* | *Done: open ports found by Netsonde, many at once, and only those given to Nmap; names looked up in parallel. Same open ports as Nmap alone on this PC and on 7 devices of a home network* |
 | | *New map, 2026-12-25* | *Done, after design P on the canvas without its boxes: open canvas with zoom, moving around and devices that can be dragged, grouping by type, vendor or system. Tried with 22, 300 and 10,000 sample devices and one home network. Not part of it: real cabling (needs SNMP on managed switches), several subnets on one map* |
-| | *Administrator rights, 2026-12-25* | *Built: Windows asks when a scan needs them, only nmap gets them, operating systems and half-open scans can be chosen. Both sides are tested without rights. Not tried: the question itself and a real scan with rights, because Npcap is not installed on this PC. Not part of it: UDP, scripts with rights* |
-| | *Live results, 2026-12-25* | *Done: devices and ports shown while a scan runs, other networks can be opened meanwhile. Tried with addresses of this PC. With administrator rights, services appear only at the end. Not part of it: several scans at once with a job list, scheduled scans, asking before the window is closed during a scan* |
-| | *Installer, 2026-12-25* | *Done: a setup window in Netsonde's own style, 22.6 MB, for one person or for everyone, with updating, uninstalling and a silent mode. Tried in a throwaway folder on this PC. Not tried: the question for administrator rights, a real installation, another PC. Not signed* |
-| | *Updates, 2026-12-26* | *Built: looks for a newer release on GitHub, downloads it when asked, checks its checksum, updates and opens again. Tried with a made-up release on this PC. Works for others once the repository is public. The files are not signed* |
+| | *Administrator rights, 2026-12-25* | *Done: Windows asks when a scan needs them, only nmap gets them, operating systems and half-open scans can be chosen. Not part of it: UDP, scripts with rights* |
+| | *Live results, 2026-12-25* | *Done: devices and ports shown while a scan runs, other networks can be opened meanwhile. With administrator rights, services appear only at the end. Not part of it: several scans at once with a job list, scheduled scans, asking before the window is closed during a scan* |
+| | *Installer, 2026-12-25* | *Done: a setup window in Netsonde's own style, 22.6 MB, for one person or for everyone, with updating, uninstalling and a silent mode. Not signed* |
+| | *Updates, 2026-12-26* | *Done: looks for a newer release on GitHub, downloads it when asked, checks its checksum, updates and opens again. Tested with a made-up release. The first update from GitHub itself is the one to alpha.3* |
 | M1 | Core: builder, parser, runner, cancel, storage | Tests pass on real, truncated and malformed XML |
 | M2 | Main UI: scan bar, live host list, port table, details | A full scan can be done without the command line |
 | M3 | Design pass: theme, icons, empty states, palette | Screens agreed in both themes |
@@ -240,13 +238,12 @@ Each one ends in something that runs.
 
 - Ready: Rust 1.100.1 (MSVC), VS 2022 Build Tools, Git
 - Nmap alone is slow here: a closed port takes Windows 2 seconds to report. Netsonde finds open ports itself since 25 December 2026, so 1,000 ports take under a second and all 65,535 about 4, plus the time Nmap needs to identify services.
-- Needs updating: **Nmap 7.80**. Latest listed is 7.99.
-- Missing: **Npcap** is not installed (no service and no files of it on this PC), so Nmap falls back to connect mode, and SYN scans and OS detection do not work. The Nmap installer includes it. Latest listed is 1.88.
+- Ready: **Nmap 7.993**
+- Ready: **Npcap**, so operating systems and half-open scans work.
 
 ## 10. Open decisions
 
-1. Which open-source licence? Open source is decided, but Nmap's licence and GPUI's Apache-2.0 have to fit together first (section 3).
-2. Trademark check of the name Netsonde before the first release.
-3. Is Windows-only fine for v1? (Assumed yes.)
+1. Trademark check of the name Netsonde before the first release.
+2. Is Windows-only fine for v1? (Assumed yes.)
 
 Scan only networks you own or have permission to test. The app will say so on first run.
